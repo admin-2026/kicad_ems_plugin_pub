@@ -6,7 +6,7 @@
 // the page, and it has to be there in a month when the console that said it
 // once is long gone.
 //
-// So the dump carries notices (src/report/Notice.hpp) and this paints them as
+// So the dump carries notices (src/ems/core/report/Notice.hpp) and this paints them as
 // a LIST at the foot of the rail, under everything the run drew. One row each:
 // a warning sign, the title, and "What this means" -- which opens the figures
 // and the explanation whoever wrote the notice attached to it. Nothing here

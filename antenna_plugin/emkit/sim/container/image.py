@@ -32,7 +32,9 @@ Pure but for the product manifest: no subprocess, no filesystem beyond naming
 the build context.
 """
 
+import hashlib
 import os
+import re
 import shutil
 
 from .... import product
@@ -43,10 +45,21 @@ from ... import versions
 # it "-solver" would undersell it to the person deciding whether to go in.
 SUFFIX = "workbench"
 
+# And the name of an image built from a *project's* own recipe (sim.container.
+# recipe). Its own repository rather than another tag on the workbench, so that
+# `docker images` separates the one image this install builds for itself from
+# the however-many it built for boards.
+PROJECT_SUFFIX = "project"
+
 # The labels the Dockerfile sets and `inspect` reads back.
 VERSION_LABEL = "org.opencontainers.image.version"
 KICAD_LABEL = "io.kicad.version"
 PRODUCT_LABEL = "product"
+
+# ...and the one only a project image carries: the hash of the recipe it was
+# built from, which is how "you have edited it since" gets asked of an image
+# whose recipe has no version to compare (recipe.digest).
+RECIPE_LABEL = "project.recipe"
 
 # What the Dockerfile installs, stated here as well because the image is only
 # as good as the KiCad in it and a caller compares against this before a run.
@@ -78,6 +91,59 @@ def labels(version=None):
         (KICAD_LABEL, KICAD_VERSION),
         (PRODUCT_LABEL, product.NAME_KEY),
     )
+
+
+# --------------------------------------------------------------------------- #
+# a project's own image
+# --------------------------------------------------------------------------- #
+# How much of a project folder's name survives into its tag. Docker allows 128
+# characters; this is about the tag staying readable in `docker ps` next to the
+# hash, which is the part that actually tells two projects apart.
+SLUG_LEN = 40
+
+
+def project_name():
+    """``antenna-project`` -- the repository a project's own image lands in."""
+    return f"{product.NAME_KEY}-{PROJECT_SUFFIX}"
+
+
+def project_slug(project):
+    """The tag for *project*: its folder's name, and a hash of its path.
+
+    The name alone would be wrong the first time somebody has two boards in two
+    folders both called ``patch`` -- one image, silently shared, built from
+    whichever recipe was last pressed. The hash is of the absolute path, so the
+    two are two images and a person reading `docker images` can still tell
+    which is which by the half of the tag that is words.
+    """
+    folder = os.path.abspath(str(project))
+    stem = re.sub(r"[^a-z0-9_.-]+", "-", os.path.basename(folder).lower())
+    stem = stem.strip("-._")[:SLUG_LEN]
+    short = hashlib.sha256(folder.encode("utf-8")).hexdigest()[:8]
+    return f"{stem}-{short}" if stem else short
+
+
+def project_tag(project):
+    """The image built from *project*'s own recipe."""
+    return f"{project_name()}:{project_slug(project)}"
+
+
+def project_labels(digest, version=None):
+    """What a project image records: which release built it, for which product,
+    and the hash of the recipe it was built from.
+
+    **The KiCad label is left to the recipe**, which is the one difference from
+    :func:`labels`. A ``--label`` on the build overrides what the Dockerfile
+    set, so stating it here would have every project image swear it has KiCad
+    10 in it however the user edited the file -- and what that label is for is
+    precisely to be read back and believed. A verbatim copy still carries it
+    (it has the same ``LABEL`` line); an overlay inherits it from the image it
+    is built on; a recipe that has rewritten both is one whose KiCad this
+    plugin genuinely does not know, and says so by leaving it blank.
+    """
+    return tuple(
+        (key, value) for key, value in labels(version) if key != KICAD_LABEL
+    ) + ((RECIPE_LABEL, digest),)
 
 
 def package_dir():

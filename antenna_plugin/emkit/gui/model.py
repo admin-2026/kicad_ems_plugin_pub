@@ -2,7 +2,7 @@
 
 The simulate view (pages.simulate.SimulatePage) and every designer
 (pages.wizard.DesignWizardPage) each build their own *Design target*,
-*Speed / accuracy* and *Advanced* sections, their own feed-width /
+*Speed / optimization* and *Advanced* sections, their own feed-width /
 Feed-layer / Marker-layer picks (a designer's in its area section) and their own
 pass knobs (the simulate view's in its Run section, a designer's in its Scan
 section), but those are views onto
@@ -20,12 +20,13 @@ that form -- the Marker-layer pick included, which is why the feed marker and a
 designer's area marker are always drawn on the same User layer, and the pass
 knobs each page builds beside its own solver button (sections.passknobs), which
 is why a scan and the verification run after it are solved the same way. What
-stays off
-it is what belongs to one page alone: a designer's scan rows, tuned to its own
-design (pages.wizard.DesignWizardPage.settings_snapshot).
+stays off it is what belongs to one page alone: a designer's scan rows, tuned
+to its own design, and a run page's own picks that no designer shows -- a key
+one page sets and the visible page never reads would be written back over it
+from the model's stale copy.
 
 The page side of the seam is two methods every model-backed page exposes
-(pages.designform.DesignFormPage implements them for all of them):
+(pages.sharedform.SharedFormPage implements them for all of them):
     shared_snapshot() -> dict   the page's shared widgets as a flat dict
     shared_restore(data)        set those widgets from ``data`` (no edit events)
 

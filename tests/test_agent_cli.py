@@ -152,6 +152,10 @@ def test_every_verb_and_topic_answers_help():
             code, out, _err = _run(argv + ["--help"])
             assert code == 0, argv
             assert f"usage: {shim.STEM} {verb.NAME}" in out, argv
+            # A bare % in a help string is argparse's own format code: the
+            # page still prints, with the action's dict spliced in mid-sentence
+            # (`design sweep --from` said "±{'option_strings': …} around").
+            assert "option_strings" not in out, argv
 
 
 def test_a_console_that_cannot_spell_the_glyphs_does_not_raise():

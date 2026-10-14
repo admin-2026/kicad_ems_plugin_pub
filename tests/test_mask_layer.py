@@ -311,6 +311,14 @@ class _Form:
         self.hints += 1
 
 
+class _CellSize:
+    def __init__(self):
+        self.field = wx.TextCtrl()
+
+    def refresh(self, *args):
+        pass
+
+
 class _Speed:
     def on_override(self, *args):
         pass
@@ -336,6 +344,7 @@ class _Page:
         self.scroll = object()
         self.form = _Form()
         self.speed = _Speed()
+        self.cell_size = _CellSize()
         self.banner = _Banner()
         self.feed_section = _MarkerSection()
 

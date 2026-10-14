@@ -3,9 +3,9 @@
     settings init   write a starter settings file for a board
 
 A run is made of a **form**: a flat ``key: value`` YAML file the window saves
-beside the board (``simulation/settings.yaml``) and the command line reads. A
-board that has never had the plugin's window open on it has no such file, and
-that used to be the end of the road for a shell. This writes one.
+beside the board (``simulation/<settings.FILENAME>``) and the command line
+reads. A board that has never had the plugin's window open on it has no such
+file, and that used to be the end of the road for a shell. This writes one.
 
 **What it writes is a starter, not a run.** The toggles, the picks and the
 material rows come out as a fresh form -- the same state the window opens on,
@@ -42,9 +42,9 @@ def add_arguments(parser):
         "--out",
         default=None,
         help=(
-            "Where to write it; the board's own simulation/settings.yaml by "
-            "default. Give a path of your own to keep a copy the window will "
-            "not rewrite"
+            f"Where to write it; the board's own simulation/{settings.FILENAME}"
+            " by default. Give a path of your own to keep a copy the window "
+            "will not rewrite"
         ),
     )
 
@@ -59,11 +59,12 @@ def run(args):
             f"{target} is already there, and this will not overwrite a form "
             "somebody has filled in.\n"
             "Read it, copy it, edit the copy, and run that:\n"
-            f"  run start --board {args.board} --settings <your copy>"
+            f"  {render.command('run', 'start', board=args.board, settings='<copy>')}"
         )
     stack = simulate.collect_stackup(board)
-    form = formparams.starter(*_layers(stack))
-    written = settings.write(target, form)
+    copper, gaps = _layers(stack)
+    form = formparams.starter(copper, max(1, len(gaps)))
+    written = settings.write(target, form, _row_notes(copper, gaps))
     return {
         "file": written,
         "form": form,
@@ -80,14 +81,38 @@ def _exists(target):
 
 
 def _layers(stack):
-    """How many material rows this board's stackup wants: the copper foils by
-    name (the first of which a fresh form feeds from), and the dielectric gaps
-    between them. Off the stackup the run itself reads, so the rows line up
-    with the layers the config walks."""
+    """The material rows this board's stackup wants: the copper foils by name
+    (the first of which a fresh form feeds from), and the dielectric gaps
+    between them, each named by the two foils it separates. Off the stackup the
+    run itself reads, so the rows line up with the layers the config walks."""
     entries = stack.get("stackup") or []
     copper = [e["name"] for e in entries if e.get("type") == "copper"]
-    cores = [e for e in entries if e.get("type") == "core"]
-    return tuple(copper), max(1, len(cores))
+    gaps, above = [], ""
+    for i, entry in enumerate(entries):
+        if entry.get("type") == "copper":
+            above = entry["name"]
+        elif entry.get("type") == "core":
+            below = next(
+                (e["name"] for e in entries[i + 1 :] if e.get("type") == "copper"), ""
+            )
+            gaps.append(" to ".join(n for n in (above, below) if n) or entry["name"])
+    return tuple(copper), gaps
+
+
+def _row_notes(copper, gaps):
+    """A comment per material row naming the layer it is.
+
+    The rows are positional -- ``materials.sub1`` is the second dielectric gap
+    of the board, whatever it is called -- and nothing in the key says which
+    that is. Worth a line each, because the solver's own log drops an empty
+    foil as it loads ("skipped In1_Cu (no copper)") and a reader is then left
+    wondering whether the rows shifted with it. They do not: these rows are
+    matched to the board's Physical Stackup when the config is written, before
+    the solver sees any of it.
+    """
+    notes = {f"materials.metal{i}.choice": name for i, name in enumerate(copper)}
+    notes.update({f"materials.sub{i}.choice": name for i, name in enumerate(gaps)})
+    return notes
 
 
 def _blocker(form):
@@ -99,9 +124,11 @@ def _blocker(form):
 
 
 def lines(payload):
-    out = [payload["file"], ""] + render.kv(payload["form"])
+    # The path, not the file: it was just written, every line of it carries its
+    # own comment, and --json has the whole form for a caller that wants it.
+    out = [f"Wrote {payload['file']}"]
     if payload["blocker"]:
         out.append("")
-        out.append("Fill this in before a run will start:")
-        out.append(f"  {payload['blocker']}")
+        out.append("Fill these in before a run will start:")
+        out.extend(f"  {line}" for line in payload["blocker"].splitlines())
     return out

@@ -53,9 +53,9 @@ way when it didn't -- a page that doesn't scroll under one greyed control,
 which is where we started, rather than a control that doesn't look greyed.
 """
 
-import ctypes
-
 import wx
+
+from . import mac_objc
 
 # wx.Platform for the Cocoa port -- both spellings, as in gui.mac_scroll.
 _MAC = ("__WXMAC__", "__WXOSX__")
@@ -84,86 +84,22 @@ def grey(ctrl, enabled):
         return False
 
 
-# --- the Objective-C runtime ----------------------------------------------
-
-# objc_msgSend is one symbol with a different signature per selector, so each
-# call shape gets its own prototype rather than one function object whose
-# argtypes are rewritten per call (which is how this goes wrong on arm64, where
-# arguments are not all passed the same way).
-_ID = ctypes.c_void_p  # an object, a class, or a selector
-
-_ASK = ctypes.CFUNCTYPE(ctypes.c_bool, _ID, _ID, _ID)  # respondsTo/isKindOf
-_SET_BOOL = ctypes.CFUNCTYPE(None, _ID, _ID, ctypes.c_bool)  # setEnabled:
-_GET = ctypes.CFUNCTYPE(_ID, _ID, _ID)  # documentView
-
-_runtime = None  # a _Runtime, or None where there is none to reach
-_looked_up = False
-
-
-class _Runtime:
-    """The handful of Objective-C calls this module makes, bound once."""
-
-    def __init__(self, objc):
-        objc.sel_registerName.restype = _ID
-        objc.sel_registerName.argtypes = [ctypes.c_char_p]
-        objc.objc_getClass.restype = _ID
-        objc.objc_getClass.argtypes = [ctypes.c_char_p]
-        self._objc = objc
-        self._ask = _ASK(("objc_msgSend", objc))
-        self._set_bool = _SET_BOOL(("objc_msgSend", objc))
-        self._get = _GET(("objc_msgSend", objc))
-
-    def sel(self, name):
-        return self._objc.sel_registerName(name)
-
-    def cls(self, name):
-        return self._objc.objc_getClass(name)
-
-    def is_kind_of(self, obj, klass):
-        return bool(klass) and self._ask(obj, self.sel(b"isKindOfClass:"), klass)
-
-    def responds(self, obj, selector):
-        return self._ask(obj, self.sel(b"respondsToSelector:"), selector)
-
-    def document_view(self, obj):
-        return self._get(obj, self.sel(b"documentView"))
-
-    def set_enabled(self, obj, enabled):
-        self._set_bool(obj, self.sel(b"setEnabled:"), enabled)
-
-
-def _library():
-    """The Objective-C runtime, or None if it can't be reached.
-
-    Loaded on first use, not at import: this module is imported wherever the
-    GUI is (Linux and the test harness included) and must cost nothing there.
-    The library is asked for by path first -- dyld answers that from the shared
-    cache, where the file itself hasn't been on disk since Big Sur -- and
-    failing that from the process's own symbols, since a running Cocoa app has
-    already linked it. Same two questions gui.gtk_wheel asks about GTK."""
-    global _runtime, _looked_up
-    if _looked_up:
-        return _runtime
-    _looked_up = True
-    for name in ("/usr/lib/libobjc.A.dylib", None):
-        try:
-            _runtime = _Runtime(ctypes.CDLL(name))
-        except (OSError, AttributeError):
-            continue
-        return _runtime
-    return None
+# --- the Objective-C half -------------------------------------------------
+# The runtime itself is gui.mac_objc, shared with the slider's tick snapping:
+# one lazy lookup of libobjc and one set of objc_msgSend prototypes, rather
+# than a copy per fix.
 
 
 def _send_enabled(view, enabled):
     """Set the native enabled flag on ``view`` (an NSView pointer), and say
     whether there was one to set."""
-    runtime = _library()
+    runtime = mac_objc.library()
     if runtime is None:
         return False
     target = _control(runtime, view)
-    if not runtime.responds(target, runtime.sel(b"setEnabled:")):
+    if not runtime.responds(target, b"setEnabled:"):
         return False  # a plain view, e.g. a panel: nothing to grey
-    runtime.set_enabled(target, enabled)
+    runtime.send_bool(target, b"setEnabled:", enabled)
     return True
 
 
@@ -171,6 +107,6 @@ def _control(runtime, view):
     """The view carrying the enabled flag. A text control that scrolls is an
     NSScrollView with the field inside it, and the flag belongs to the field --
     wxWidgetCocoaImpl::Enable makes the same hop."""
-    if runtime.is_kind_of(view, runtime.cls(b"NSScrollView")):
-        return runtime.document_view(view) or view
+    if runtime.is_kind_of(view, b"NSScrollView"):
+        return runtime.get(view, b"documentView") or view
     return view

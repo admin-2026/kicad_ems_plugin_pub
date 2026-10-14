@@ -59,7 +59,7 @@ indent-style = "space"
 docstring-code-format = false
 
 # Prose is not source. Recent ruff also formats the ```python blocks inside
-# Markdown, and the notes under dev_docs/ and execution_plan/ are written for
+# Markdown, and the notes under docs/ and execution_plan/ are written for
 # a reader, not a parser: their snippets are excerpts and sketches (`def
 # validate(self): ...` in a column, a lone `Param(...)` that is one item of a
 # list elsewhere), and the formatter rewraps them into something that no

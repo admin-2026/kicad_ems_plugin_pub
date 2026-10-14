@@ -9,18 +9,25 @@
      tree, where those sheets are siblings, so nothing is templated or copied
      at display time. Keep it plain HTML -- no module scripts, no CDN, no
      network. A stylesheet link resolves fine from a file:// page; ES-module
-     fetches are what the embedded WebView CORS-blocks (see docs/viewer.md).
+     fetches are what the embedded WebView CORS-blocks (see pub_docs/viewer.md).
 
      The boxes only one flow has are not here: the product-sections token
      below is where that plugin's own half is spliced in on the way into the
      package, out of plugins/<name>/help/settings.part.html (see
      tools/assemble.py's stage_help, which owns that token's spelling). This
-     file is every product's, so a box a signal-integrity window has not got
+     file is every product's, so a box a signal-scattering window has not got
      must not be described in it.
 
      Keep the defaults column true to the code that owns each one:
      gui/options.py (ADV_GROUPS, SPEED_PRESETS), the shared marker section and
-     gui/sections/advanced.py. -->
+     gui/sections/advanced.py.
+
+     A row tagged data-key="<key>" is that knob's ONLY explanation: the window
+     shows its "What it does" and "Default" cells as the knob's tooltip, and
+     the run's config.yaml carries the row as the comment above the key's line
+     (emkit/settingsdoc.py reads them back as plain text). So write a tagged
+     row for a reader with no window open as well as for one with it open, and
+     tag a new knob's row with the key the window shows in brackets. -->
 <html lang="en">
 <head>
 <meta charset="utf-8">
@@ -53,7 +60,11 @@ its own copy whenever it closes or starts a run — see the
 
      The shared boxes -- speed, the pass, the whole Advanced pane -- are in
      that file and must not be repeated here. Keep the defaults column true to
-     applications/db.py, the marker/area/scan sections and design/registry. -->
+     applications/db.py, the marker/area/scan sections and design/registry.
+
+     A row tagged data-key is also that knob's comment in the run's
+     config.yaml, and wins over the shared page's row for the same key (see
+     emkit/help/settings.html's header and emkit/settingsdoc.py). -->
 <p>The design form — target, speed, Advanced, the marker picks and the pass
 knobs — is <em>one</em> value shared by the Simulate tab and every designer
 tab; a designer's scan rows belong to that designer alone.</p>
@@ -67,9 +78,11 @@ tab; a designer's scan rows belong to that designer alone.</p>
       shown for <span class="path">Custom…</span> only — a named application
       answers them itself.</td>
       <td>Bluetooth / BLE (2.4&nbsp;GHz)</td></tr>
-  <tr><td>Pattern frequency (GHz)</td><td><span class="path">Custom…</span> only:
-      the frequency the far-field pattern is computed at. Typing one snaps the
-      picker to <span class="path">Custom…</span>.</td><td>2.45</td></tr>
+  <tr data-key="fpattern_ghz"><td>Pattern frequency (GHz)</td><td>The
+      frequency the far-field pattern is computed at: the application's own,
+      or for <span class="path">Custom…</span> the one typed here. Typing one
+      snaps the picker to <span class="path">Custom…</span>.</td>
+      <td>2.45</td></tr>
   <tr><td>Bandwidth (MHz)</td><td><span class="path">Custom…</span> only: band =
       frequency ± half of this.</td><td>100</td></tr>
   <tr><td>Input impedance (Ω)</td><td><span class="path">Custom…</span> only: what
@@ -98,12 +111,95 @@ required.</p>
   <tr><td>Feed width</td><td>Drawn width of the marker, 0.10–5.00&nbsp;mm.
       Visual only — the solver severs its own feed gap on the grid.</td>
       <td>1.00&nbsp;mm</td></tr>
-  <tr><td>Feed layer</td><td>The copper layer the feed line is on.</td>
+  <tr data-key="layer"><td>Feed layer</td><td>The copper layer the feed line is on.</td>
       <td>top copper</td></tr>
 </table>
 <p>The feed point and its direction come from the placed marker only; there are
 no coordinate fields. Moving the width slider reshapes the feed marker on the
 board live.</p>
+
+<h2 id="arrays">Arrays and MIMO (Simulate, from two ports)</h2>
+<p>One port is the whole of the box above, and all a single antenna needs.
+<span class="path">+ Add a port</span> under it turns it into the
+<strong>Ports</strong> box, for an array or a MIMO antenna: one numbered marker
+per element, each on its own feed line. Moving the count back to 1 folds it
+away again; markers already placed stay on the board, and the status line names
+them. None of these keys is written to the settings file at one port.</p>
+<table>
+  <tr><th>Setting</th><th>What it does</th><th>Default</th></tr>
+  <tr><td>Ports</td><td>How many ports the run has, 1–64: slide, or type it in the box beside
+      the slider. The settings file's
+      <code>port_count</code> (blank is 1). Each port is its own numbered
+      marker; the number under its stem is the port it is, and stays with it
+      when it is dragged. One solve per <em>driven</em> port, so an
+      eight-element array costs eight single-element runs. Past eight, the
+      Phased-array beam's cells wrap to a new line every eight ports.</td>
+      <td>1</td></tr>
+  <tr data-key="excite"><td>Drive</td><td>Whether the run <em>drives</em>
+      that port — per port, on its own row. A port left unticked still
+      <em>receives</em>: it is terminated in the port resistance and measured,
+      so the run reports what reaches it (the isolation of a MIMO pair) without
+      a solve of its own. Every port is driven by default: an array's ports are
+      its elements, and only a driven element can be steered. The settings
+      file's <code>driven_ports</code> (e.g. <code>1 2 4</code>; blank is every
+      port). Several ports need a finite port resistance (Advanced ▸ Feed
+      port): the ports a solve does not drive are terminated in it.</td>
+      <td>every port</td></tr>
+  <tr data-key="flow"><td>—</td><td>Written as <code>flow: antenna</code> above
+      the ports of a run with two or more, so the solver reads several ports as
+      one antenna's rather than a circuit's. Not a setting of the window.</td>
+      <td>—</td></tr>
+  <tr><td>Feed width / Feed layer</td><td>As above: one width for every
+      marker, and the copper layer per port, on the row with its button.</td>
+      <td>1.00&nbsp;mm / top copper</td></tr>
+</table>
+
+<h3>Phased-array beam</h3>
+<p>What the ports do <em>together</em>, as one phased array, below the Ports box. Hidden at one port,
+greyed until two ports are driven, and only then written to the settings file.
+A beam costs no solve of its own: the solver combines the driven ports' solves
+into it, so a scan of many angles costs what one beam does. The box draws the
+picked mode beside what it does.</p>
+<table>
+  <tr><th>Setting</th><th>What it does</th><th>Default</th></tr>
+  <tr data-key="beams"><td>Beam</td><td><span class="path">Off</span> reports
+      the S matrix and every element's own (embedded) pattern — all a MIMO
+      antenna wants. <span class="path">Steer</span> phases the driven ports so
+      the beam points at θ, φ. <span class="path">Fixed weights</span> drives
+      every port at the amplitude and phase given — an array whose phases come
+      from its feed network. The settings file's <code>beam</code>:
+      <code>none</code>, <code>steer</code> or <code>weights</code>.</td>
+      <td>Off</td></tr>
+  <tr data-key="steer_theta_deg"><td>θ / Scan θ</td><td>z is the board's
+      normal, pointing out of the F.Cu side. θ is the tilt away from z, in
+      degrees: θ = 0 points straight out of the F.Cu side, and θ = 90 lies along
+      the board. Tick <span class="path">Scan θ</span>
+      for one beam per angle: it starts at the θ above (not at 0), ends at the
+      <span class="path">to</span> angle and moves <span class="path">in steps
+      of</span> the step — θ −30 to 30 in steps of 15 is five beams, −30, −15, 0,
+      15 and 30. The report's scan. With φ scanned too, every θ, φ pair is a
+      beam; the box counts them. Required
+      under Steer; there is no default angle. The settings file's
+      <code>beam_theta_deg</code>: <code>30</code>, or
+      <code>-30:15:30</code> for a scan.</td><td>—</td></tr>
+  <tr data-key="steer_phi_deg"><td>φ / Scan φ</td><td>φ sets which way that
+      tilt leans: a rotation about z, measured in the board plane from PCB +x
+      (right in the PCB editor), in degrees. φ = 90 leans toward PCB −y, up
+      the screen: KiCad's y grows downward, the solver's upward. For a row of
+      elements, the φ along the row is the one that steers. Tick
+      <span class="path">Scan φ</span> to turn the tilt around the board — θ 30
+      with φ from 0 to 315 in steps of 45 is a cone of eight beams. Required
+      under Steer. The settings file's
+      <code>beam_phi_deg</code>: <code>90</code>, or <code>0:45:315</code> for
+      a scan.</td><td>—</td></tr>
+  <tr data-key="ports"><td>Amplitude / Phase (°)</td><td>One cell per port. The
+      amplitude is relative (1 everywhere drives the ports equally; lower outer
+      ports, a taper, trade a wider beam for weaker side lobes); the phase,
+      shown under Fixed weights only, is each port's in degrees and has no
+      default. A port that is not driven is greyed and written 0. The settings
+      file's <code>beam_amplitude</code> and <code>beam_phase_deg</code>, one
+      number per port, in port order.</td><td>1 / —</td></tr>
+</table>
 
 <h2>Antenna area and feed (designer tabs)</h2>
 <table>
@@ -154,25 +250,84 @@ regains the focus. Placing a fresh marker resets the scan rows.</p>
 <em>The pass</em> below: the simulation time and the ground/source tick apply
 to every candidate it solves.</p>
 
-<h2>Speed / accuracy</h2>
-<p>One slider over seven stops, fastest to most accurate; it drives the six
+<p><strong>A knob this window states on a box of its own is not in the
+Advanced pane as well.</strong> The pane below is every runner knob a form can
+carry, and where one of them is already a field on a box above — the frequency
+a run is swept over, the impedance its ports are driven at — that field is the
+only one: two boxes writing one setting is one of them quietly winning over the
+one you were typing in. So a row described below that your pane has not got is
+a setting one of your own boxes owns.</p>
+
+<h2>Speed / optimization</h2>
+<p>One slider over six stops, fastest to most accurate; it drives the five
 Optimizations toggles in Advanced, and each stop is captioned with the settings
 it stands for. Changing a toggle by hand reads <em>Custom</em>. The default stop
-is <em>Mur ABC · no refinement · conformal · coarse air · 2 cells across driven
-copper</em> — the cheapest stop that meshes the copper at full resolution. One
+is <em>Mur ABC · no refinement · conformal · coarse air</em> — the cheapest
+stop that meshes the copper at full resolution. One
 notch up is the same mesh inside CPML. The slider drives the mesh and nothing
 else: the solder mask is its own tick in
-Advanced&nbsp;&gt;&nbsp;Materials, on no stop of this slider.</p>
+Advanced&nbsp;&gt;&nbsp;Materials, on no stop of this slider, and the cell
+size is the Cell size slider under it.</p>
+
+<h2>Speed / cell size</h2>
+<p>Under the Speed / optimization slider: the lattice's base cell, the biggest
+single lever on how long a run takes — halving it is roughly eight times the
+cells and twice the steps, about 16× the wall clock. <em>Scan cell sizes</em>
+asks the solver to plan the board at a range of cells without meshing or
+solving it (seconds, up to a minute on a large board), and every scanned size
+becomes a stop on the slider, coarsest on the left. The caption under it says
+what the selected cell costs — the lattice, the memory, the work — and how it
+draws the driven copper: how many cells cross it and how far off its width
+comes out. A scan is only as current as the settings it was made with; the
+caption says when they have changed since.</p>
+<table>
+  <tr><th>Setting</th><th>What it does</th><th>Default</th></tr>
+  <tr data-key="cell_mm"><td>Cell size (mm)</td><td>The cell the run is meshed
+      at. <em>Auto</em> (the box blank) lets the solver pick the finer of λ/20
+      and the driven copper's width ÷ <em>Auto: cells across driven
+      copper</em> (Advanced · Mesh); the greyed box then shows the cell Auto
+      picked last time, from the newest of the last grid, run and scan.
+      Unticking Auto pins that cell, and the slider or the box picks another.
+      A pinned cell switches the rule off — neither the wavelength nor the
+      driven-copper term applies any more — so it is the one that goes stale
+      when the board changes. If the memory budget forced a re-mesh, the
+      caption says which cell the run was actually built at.</td>
+      <td>blank = Auto</td></tr>
+</table>
 
 <h2>The pass (Run)</h2>
 <table>
   <tr><th>Setting</th><th>What it does</th><th>Default</th></tr>
-  <tr><td>Simulation time</td><td><em>Auto (ring-down)</em> solves until the feed
-      port has rung down; unticking it takes a fixed number of ns.</td>
+  <tr data-key="time_ns"><td>Simulation time</td><td><em>Auto</em> (0 in the
+      run's config) solves until the run is done
+      with: a pulse until the ports have rung down, a continuous wave until
+      they are steady (then ten more periods are recorded) — the tick says
+      which, <em>Auto (ring-down)</em> or <em>Auto (steady state)</em>, after
+      Advanced&nbsp;&gt;&nbsp;Excitation. Unticking it takes a fixed number of
+      ns; a continuous wave then reads its last ten periods, and the log warns
+      (SIM-007) if the ports were not steady by then.</td>
       <td>Auto</td></tr>
-  <tr><td>Ground/source</td><td><em>Auto</em> lets the solver find the ground (or
+  <tr data-key="auto_ground"><td>Ground/source</td><td><em>Auto</em> lets the solver find the ground (or
       source) reference the port returns through and strap the port to it. Off
       drives the board exactly as drawn.</td><td>Auto</td></tr>
+</table>
+
+<h2>Animation</h2>
+<table>
+  <tr><th>Setting</th><th>What it does</th><th>Default</th></tr>
+  <tr data-key="wave"><td>Record wave animation</td><td>Keeps the field while
+      the run solves, and the animation opens beside the report when the run
+      lands (<em>Results&nbsp;&gt;&nbsp;Show animation</em> plays it again):
+      the pulse leaving the port, running down the copper or radiating out into
+      the air, and ringing out — or the steady state at the analysis frequency.
+      What it keeps and where is
+      <em>Advanced&nbsp;&gt;&nbsp;Animation</em>. Colours are relative (dB below the strong field), never volts. It
+      costs no extra solve, only memory: the frames are held for the whole run,
+      and a run longer than the memory allows keeps the frames that fit (the
+      page says how much of the run they cover). Where a run has several ports,
+      tick the ports whose solves to record — one movie each, driven ports only
+      — and either port of a differential pair records the pair, driven
+      differentially and in common mode.</td><td>off</td></tr>
 </table>
 
 <h2>Advanced</h2>
@@ -185,7 +340,9 @@ leads to the field that set it. Typing a value hides the placeholder; the key
 stays on the field's tooltip. The one tick with no key beside it is
 <em>Simulate the solder mask coating</em>: it decides what the config's stackup
 holds rather than setting a key of its own. The tables below name each knob the
-way the window does.</p>
+way the window does — and are what the window says when the pointer rests on a
+knob, and what <span class="path">config.yaml</span> says in the comment above
+the knob's line: one explanation, in three places.</p>
 
 <h2>Advanced · Materials</h2>
 <table>
@@ -201,7 +358,7 @@ way the window does.</p>
       one can be neither changed nor removed. Every picker in this window that
       offers a <span class="path">Custom…</span> entry works this way, and
       their files sit side by side.</td><td>—</td></tr>
-  <tr><td>Metal model</td><td><span class="path">sheet</span> (fast, lossless),
+  <tr data-key="copper_model"><td>Metal model</td><td><span class="path">sheet</span> (fast, lossless),
       <span class="path">sibc</span> (skin-effect loss),
       <span class="path">slab</span> (volumetric foil).</td>
       <td>sibc</td></tr>
@@ -210,7 +367,7 @@ way the window does.</p>
       built-in coatings, or Custom… — saved and shared exactly like the metals
       and substrates above, in a list of its own.</td>
       <td>from board stackup</td></tr>
-  <tr><td>Simulate the solder mask coating</td><td>Whether the coating is
+  <tr data-key="include_mask"><td>Simulate the solder mask coating</td><td>Whether the coating is
       part of the board being solved. A run that includes the
       mask needs a thickness from the board's stackup and an εr from the board
       or the row above — the pre-flight banner says so before Run. It is the
@@ -231,78 +388,120 @@ way the window does.</p>
 save). Leaving a field blank leaves it blank in the saved entry too.</p>
 
 <h2>Advanced · Optimizations</h2>
-<p>The six knobs the Speed / accuracy slider drives; the defaults below are its
+<p>The six knobs the Speed / optimization slider drives; the defaults below are its
 default stop.</p>
 <table>
   <tr><th>Setting</th><th>What it does</th><th>Default</th></tr>
-  <tr><td>Coarse air mesh</td><td>Fewer cells in the air margin and PML.</td>
+  <tr data-key="coarse_air"><td>Coarse air mesh</td><td>Fewer cells in the air
+      margin and PML.</td><td>on</td></tr>
+  <tr data-key="refine_xy"><td>Skip in-plane feature refinement</td><td>Staircases
+      thin traces instead of subdividing across them. The key runs the other
+      way round: this tick on is <span class="path">refine_xy: false</span>.</td>
       <td>on</td></tr>
-  <tr><td>Skip in-plane feature refinement</td><td>Staircases thin traces instead
-      of subdividing across them.</td><td>on</td></tr>
-  <tr><td>Mur boundary instead of CPML</td><td>Leaner; reflects ~1e-2 against
-      CPML's ~1e-4.</td><td>off</td></tr>
-  <tr><td>Conformal metal</td><td>Sub-cell trace edges, at no extra cells.</td>
-      <td>on</td></tr>
-  <tr><td>Adaptive mesh</td><td>Coarsens copper far from the feed — faster on
-      large boards, less accurate on that outer copper.</td><td>on</td></tr>
-  <tr><td>Cells across driven copper</td><td>1–5; also sets how fine the automatic
-      base cell comes out.</td><td>2</td></tr>
+  <tr data-key="boundary"><td>Mur boundary instead of CPML</td><td>Leaner;
+      reflects ~1e-2 against CPML's ~1e-4. A far-field pattern carries that
+      reflection, and the run warns <span class="path">PORT-016</span> when it
+      does: untick this (or pick a CPML stop on the speed slider) for a clean
+      pattern. Efficiency is measured where the reflection cannot reach it.
+      This tick on is <span class="path">boundary: mur</span>, off is
+      <span class="path">pml</span>.</td><td>on</td></tr>
+  <tr data-key="conformal"><td>Conformal metal</td><td>Sub-cell trace edges, at
+      no extra cells.</td><td>on</td></tr>
+  <tr data-key="adaptive"><td>Adaptive mesh</td><td>Coarsens copper far from the
+      feed — faster on large boards, less accurate on that outer copper.</td>
+      <td>off</td></tr>
 </table>
-
-<h2>Advanced · Cell size</h2>
-<p>Two fields, one control: the range the lattice's base cell may take. Left
-blank, the solver sizes the cell itself — the finer of λ/20 and one Nth of the
-driven copper (<em>Cells across driven copper</em>, above). The box captions
-itself with what the pair currently means, and the two fields push that
-automatic cell in opposite directions.</p>
-<table>
-  <tr><th>Setting</th><th>What it does</th><th>Default</th></tr>
-  <tr><td>Start at (mm)</td><td>The cell the run starts from. Typing one switches
-      the automatic rule off — neither the wavelength nor the driven-copper term
-      applies any more — so it is the field for a deliberately
-      <em>coarser</em> mesh, and the one that goes stale when the board
-      changes.</td><td>0 = auto</td></tr>
-  <tr><td>Never coarser than (mm)</td><td>A ceiling on that cell: the smallest gap
-      or clearance that has to survive on the lattice. It only ever
-      <em>refines</em> — it joins the automatic rule rather than replacing it,
-      and a ceiling above the cell the rule already picked does nothing at all.
-      It also bounds how far an over-budget re-mesh may coarsen the cell; past
-      the ceiling the run stops.</td><td>0 = no ceiling</td></tr>
-</table>
-<p>Halving a cell is roughly eight times the cells and twice the steps — about
-16× the wall clock — so on a large board a ceiling belongs with the
-<em>Adaptive mesh</em> tick on, which keeps the copper far from the feed at the
-cell it had. To coarsen a mesh <em>without</em> throwing the rule away, lower
-<em>Cells across driven copper</em> instead of typing a start cell: it loosens
-the copper term rather than deleting it.</p>
 
 <h2>Advanced · Mesh</h2>
 <table>
   <tr><th>Setting</th><th>What it does</th><th>Default</th></tr>
-  <tr><td>Substrate cell ceiling (mm)</td><td>Coarsest vertical (z) cell any
+  <tr data-key="copper_cells"><td>Auto: cells across driven copper</td><td>1–5:
+      the automatic base cell is at most the driven copper's width ÷ this, so
+      it sets how fine the Auto cell comes out. It shapes Auto only: a pinned
+      cell ignores it.</td><td>2</td></tr>
+  <tr data-key="cell_max_mm"><td>Never coarser than (mm)</td><td>A ceiling on
+      the base cell: the smallest gap or clearance that has to survive on the
+      lattice. It only ever <em>refines</em> — it joins the Auto rule rather
+      than replacing it, and a ceiling above the cell Auto already picked does
+      nothing at all. It bounds the vertical cell through every dielectric slab
+      too, so lowering it refines the substrate with the copper. With a pinned
+      cell it bounds how far an over-budget re-mesh may coarsen it; past the
+      ceiling the run stops (<span class="path">MESH-029</span>). Scan stops
+      coarser than it drop off the Cell size slider.</td>
+      <td>0 = no ceiling</td></tr>
+  <tr data-key="substrate_cell_mm"><td>Substrate cell ceiling (mm)</td><td>Coarsest vertical (z) cell any
       dielectric slab may be meshed at. Each slab is sized from its own
       thickness and permittivity, so leave this at 0 unless a stackup needs
       bounding from above; in-plane the substrate is meshed at the base
       cell.</td>
       <td>0 = none</td></tr>
-  <tr><td>Mesh grading ratio</td><td>How fast cells may grow apart.</td>
-      <td>0 = 1.5</td></tr>
-  <tr><td>Air margin (mm)</td><td>Air modelled around the board.</td>
-      <td>0 = auto</td></tr>
-  <tr><td>Coarse-air cell (mm)</td><td>Cell size out in that air.</td>
-      <td>0 = auto</td></tr>
-  <tr><td>PML cells</td><td>Depth of the absorbing boundary.</td><td>0 = 10</td></tr>
-  <tr><td>Mesh memory budget (GB)</td><td>Ceiling the mesh is priced against
-      before anything per-cell is allocated.</td><td>0 = auto (75&nbsp;% of RAM)</td></tr>
-  <tr><td>Re-mesh at the finest cell that fits</td><td>An over-budget lattice is
-      re-meshed at the finest cell that fits and the run goes on (it is reported)
-      — but never past a <em>Never coarser than</em> ceiling, which stops it.
-      Off refuses instead — for a run whose mesh must be the one asked for.</td>
+  <tr data-key="mesh_ratio"><td>Mesh grading ratio</td><td>How fast cells may
+      grow apart.</td><td>0 = 1.5</td></tr>
+  <tr data-key="air_cell_mm"><td>Coarse-air cell (mm)</td><td>Cell size out in
+      that air.</td><td>0 = auto (λ/15 at the top of the band)</td></tr>
+  <tr data-key="pml_cells"><td>PML cells</td><td>Depth of the absorbing
+      boundary; with the Mur boundary, a plain air standoff.</td>
+      <td>0 = 10</td></tr>
+  <tr data-key="mesh_budget_gb"><td>Mesh memory budget (GB)</td><td>Ceiling the
+      mesh is priced against before anything per-cell is allocated, so an
+      oversized lattice is caught before it is built rather than by the
+      out-of-memory killer half way through.</td>
+      <td>0 = auto (75&nbsp;% of RAM)</td></tr>
+  <tr data-key="mesh_fit_cell"><td>Re-mesh at the finest cell that fits</td>
+      <td>An over-budget lattice is re-meshed at the finest cell that fits and
+      the run goes on (it is reported, <span class="path">MESH-028</span>) —
+      but never past a <em>Never coarser than</em> ceiling, which stops it.
+      Off refuses instead (<span class="path">MESH-014</span>, naming the cell
+      that would fit) — for a run whose mesh must be the one asked for.</td>
       <td>on</td></tr>
-  <tr><td>Nudge the mesh onto the copper and board edges</td><td>Node lines slide
-      onto nearby axis-aligned edges, so a trace is meshed at its drawn width.
-      Same cell count; may cost up to 5&nbsp;% of the time step.</td>
-      <td>on</td></tr>
+  <tr data-key="mesh_nudge"><td>Nudge the mesh onto the copper and board
+      edges</td><td>Node lines slide onto nearby axis-aligned edges, so a trace
+      is meshed at its drawn width and the board at its drawn size. Same cell
+      count; may cost up to 5&nbsp;% of the time step. The driven cell moves
+      with the rest, so the feed gap the run reports is the one that got
+      built.</td><td>on</td></tr>
+</table>
+
+<h2>Advanced · Air around the board</h2>
+<p>The air between the board and the absorbing boundary. <em>Air margin</em>
+is what every face gets; a face typed in below overrides it on that face alone,
+so the domain can reach far out on one side — towards where a radiator points,
+say — and stay tight on the others. A face's blank is <em>not</em> 0: blank
+takes the air margin, while 0 puts the boundary against the board.</p>
+<table>
+  <tr><th>Setting</th><th>What it does</th><th>Default</th></tr>
+  <tr data-key="margin_mm"><td>Air margin (mm)</td><td>Air modelled around the
+      board, on every face a per-face field below leaves blank.</td>
+      <td>0 = auto (λ/8 at the analysis frequency)</td></tr>
+  <tr data-key="margin_faces_mm"><td>Per face (mm)</td><td>The air on single
+      faces of the domain, each overriding <em>Air margin</em> there and
+      nowhere else. Left, right, bottom and top are measured from the
+      outline's bounding box as KiCad draws the board (on a board the run
+      turns, <span class="path">rotation_deg</span>, the turned one's); under
+      and over from the stack. The solver still grows a face too thin for the
+      coarse-air grading, warns about one inside λ/8 of the analysis frequency
+      (<span class="path">CFG-077</span>), where the absorber can skew the
+      impedance, and about an air margin that all six faces override
+      (<span class="path">CFG-076</span>).</td><td>none: every face takes
+      margin_mm</td></tr>
+  <tr data-key="margin_faces_mm.x_lo"><td>Air past the left edge (mm)</td><td>Air
+      between the board outline's leftmost point and the boundary, overriding <em>Air margin</em> on this
+      face alone.</td><td>blank = margin_mm</td></tr>
+  <tr data-key="margin_faces_mm.x_hi"><td>Air past the right edge (mm)</td><td>Air
+      between its rightmost point and the boundary, overriding <em>Air margin</em> on this
+      face alone.</td><td>blank = margin_mm</td></tr>
+  <tr data-key="margin_faces_mm.y_lo"><td>Air past the bottom edge (mm)</td><td>Air
+      between its lowest point as KiCad draws it and the boundary, overriding <em>Air margin</em> on this
+      face alone.</td><td>blank = margin_mm</td></tr>
+  <tr data-key="margin_faces_mm.y_hi"><td>Air past the top edge (mm)</td><td>Air
+      between its highest point as KiCad draws it and the boundary, overriding <em>Air margin</em> on this
+      face alone.</td><td>blank = margin_mm</td></tr>
+  <tr data-key="margin_faces_mm.z_lo"><td>Air past the under the stack (mm)</td><td>Air
+      between the bottom of the stack and the boundary, overriding <em>Air margin</em> on this
+      face alone.</td><td>blank = margin_mm</td></tr>
+  <tr data-key="margin_faces_mm.z_hi"><td>Air past the over the stack (mm)</td><td>Air
+      between the top of the stack (the top-copper side) and the boundary, overriding <em>Air margin</em> on this
+      face alone.</td><td>blank = margin_mm</td></tr>
 </table>
 
 <h2>Advanced · Feature refinement</h2>
@@ -310,65 +509,163 @@ the copper term rather than deleting it.</p>
 refinement</em> above.</p>
 <table>
   <tr><th>Setting</th><th>What it does</th><th>Default</th></tr>
-  <tr><td>Refine features under (mm)</td><td>Only features narrower than this are
-      subdivided.</td><td>0 = 3·cell</td></tr>
-  <tr><td>Min feature cell (mm)</td><td>Floor on the subdivided cell.</td>
-      <td>0 = cell/5</td></tr>
-  <tr><td>Min via cell (mm)</td><td>The same floor, for vias.</td>
-      <td>0 = feature floor</td></tr>
-  <tr><td>Feature subdivision N</td><td>Cells across a refined feature, 3–5.</td>
+  <tr data-key="feature_max_mm"><td>Refine features under (mm)</td><td>Only
+      features narrower than this are subdivided.</td><td>0 = 3·cell</td></tr>
+  <tr data-key="feature_min_cell_mm"><td>Min feature cell (mm)</td><td>Floor on
+      the subdivided cell.</td><td>0 = cell/5</td></tr>
+  <tr data-key="via_min_cell_mm"><td>Min via cell (mm)</td><td>The same floor,
+      for vias.</td><td>0 = feature floor</td></tr>
+  <tr data-key="refine_n"><td>Feature subdivision N</td><td>Cells across a
+      refined feature, 3–5; only with feature refinement on.</td>
       <td>blank = 3</td></tr>
-  <tr><td>Fine-mesh radius (λ)</td><td>How far the fine band reaches from the
-      feed; adaptive stops only.</td><td>0.25</td></tr>
-  <tr><td>Grade adaptive bands</td><td>Coarser bands are graded rather than
-      pinned, so far copper doesn't throttle the time step.</td><td>on</td></tr>
+  <tr data-key="adaptive_n"><td>Fine-mesh radius (λ)</td><td>How far the fine
+      band reaches from the feed; adaptive stops only.</td><td>0.25</td></tr>
+  <tr data-key="refine_adaptive"><td>Grade adaptive bands</td><td>Coarser bands
+      are graded rather than pinned, so far copper doesn't throttle the time
+      step; only with feature refinement on.</td><td>on</td></tr>
 </table>
 
 <h2>Advanced · Frequencies and run</h2>
 <table>
   <tr><th>Setting</th><th>What it does</th><th>Default</th></tr>
-  <tr><td>Max frequency (GHz)</td><td>Top of the excited band.</td>
-      <td>0 = auto</td></tr>
-  <tr><td>Min frequency (GHz)</td><td>Bottom of it.</td><td>0 = auto</td></tr>
-  <tr><td>Fixed steps</td><td>Stop after this many time steps.</td>
+  <tr data-key="fmax_ghz"><td>Max frequency (GHz)</td><td>Top of the excited
+      band.</td><td>0 = auto (1.6 × the analysis frequency)</td></tr>
+  <tr data-key="flow_ghz"><td>Min frequency (GHz)</td><td>Bottom of it.</td>
+      <td>0 = auto (the analysis frequency ÷ 5)</td></tr>
+  <tr data-key="steps"><td>Fixed steps</td><td>Stop after this many time steps,
+      whatever the simulation time says.</td>
       <td>0 = use the simulation time</td></tr>
-  <tr><td>Solver threads</td><td>Worker threads the solve uses.</td>
+  <tr data-key="threads"><td>Solver threads</td><td>Worker threads the solve
+      uses; a number fixes it, capped at the machine's cores.</td>
       <td>0 = auto-tune</td></tr>
-  <tr><td>Also write the data as bare JSON</td><td>A second copy of the run's
+  <tr data-key="output_json"><td>Also write the data as bare JSON</td><td>A second copy of the run's
       numbers beside the report dump. The dump itself is what the report page
       loads — an assignment, not JSON — so this is what makes a run readable by
       a script.</td><td>off</td></tr>
+  <tr data-key="output_snp"><td>Also write the S-parameters as Touchstone</td><td>The run's
+      S-parameters as a Touchstone file beside the dump, for a circuit
+      simulator or a matching tool: <span class="path">pcb.s1p</span> (an
+      antenna's S11), <span class="path">scattering.s2p</span> …
+      <span class="path">.s4p</span> (a sweep, ports in port order), and with
+      differential pairs <span class="path">scattering_mixed.sNp</span> in
+      modes (Touchstone 2.0). Referenced to the port resistance, so an ideal
+      source (<span class="path">inf</span>) cannot have one; and every port of
+      a sweep must be driven — a port that only receives leaves its column of S
+      unmeasured, which the format cannot say. Such a run writes none, and its
+      log says why. Kept with the run's results.</td><td>on</td></tr>
+</table>
+
+<h2>Advanced · Excitation</h2>
+<p>Only on the Simulate page: a designer's scan scores a band, which only the
+pulse measures.</p>
+<table>
+  <tr><th>Setting</th><th>What it does</th><th>Default</th></tr>
+  <tr data-key="excitation"><td>Excitation</td><td>What drives the port.
+      <span class="path">pulse</span> is the broadband pulse: one run measures
+      the whole band, and Auto time ends it when the ports have rung down.
+      <span class="path">cw</span> is a continuous wave at the analysis
+      (pattern) frequency: the run measures <em>that frequency only</em> — one
+      point on every plot, no bandwidth, dips or group delay — and Auto time
+      ends it once the ports are steady (their response changes by less than
+      −80 dB from one period to the next), after recording ten more periods.
+      Cleaner at that one frequency, not faster. A sweep has one pick per
+      port, each driving that port's own solve; a port that only receives is
+      greyed, since nothing drives it. Once any driven port is a continuous
+      wave the sweep reports S at the analysis frequency alone, and a
+      differential pair being recorded must have one excitation for both
+      halves.</td><td>pulse</td></tr>
 </table>
 
 <h2>Advanced · Feed port</h2>
 <table>
   <tr><th>Setting</th><th>What it does</th><th>Default</th></tr>
-  <tr><td>Port resistance (Ω)</td><td>What the port is driven through;
-      <span class="path">inf</span> or <span class="path">none</span> is an ideal
-      current source.</td><td>50</td></tr>
-  <tr><td>Snap the feed to the centerline</td><td>Puts the driven edge on the
+  <tr data-key="port_resistance"><td>Port resistance (Ω)</td><td>What the port
+      is driven through; <span class="path">inf</span> or
+      <span class="path">none</span> is an ideal current source. Left blank,
+      the impedance the rest of the form states; a value typed here must agree
+      with it.</td><td>blank = the form's own</td></tr>
+  <tr data-key="feed_snap_to_center"><td>Snap the feed to the centerline</td>
+      <td>Puts the driven edge on the
       centerline of the copper it bridges, so the impedance doesn't depend on how
-      precisely the marker landed. Off places it exactly as marked.</td>
+      precisely the marker landed. It moves the port and nothing else. Off
+      places it exactly as marked.</td><td>on</td></tr>
+  <tr data-key="auto_rotate"><td>Rotate the board so the driven copper runs
+      along a grid axis</td>
+      <td>A marker aimed off a grid axis turns the whole board in the
+      simulation, so a diagonal feed line is meshed as the straight line it is
+      drawn as rather than as a staircase. Nothing moves on the board itself.
+      With several ports it applies only where they share one axis — facing the
+      same way or each other; ports on two axes are simulated as drawn whatever
+      this says. Off simulates every board exactly as drawn.</td>
       <td>on</td></tr>
+</table>
+
+<h2>Advanced · Animation</h2>
+<p>Only on the Simulate page, and greyed until <em>Record wave animation</em>
+is ticked.</p>
+<table>
+  <tr><th>Setting</th><th>What it does</th><th>Default</th></tr>
+  <tr data-key="wave_field"><td>Animation field</td><td>What is shown. <span class="path">e</span> is
+      the electric field's strength |E| (never negative, one colour that
+      brightens) — the one to read radiation by, since a wave leaving the board
+      has no field along its own direction of travel, so a single direction
+      shows holes where the radiation is strongest.
+      <span class="path">ez</span>, <span class="path">ex</span>,
+      <span class="path">ey</span> are one direction with its sign (crests and
+      troughs: the clearest wavefronts); <span class="path">h</span> and
+      <span class="path">hx</span>…<span class="path">hz</span> the same for
+      the magnetic field.</td><td>antenna: e · sweep: ez</td></tr>
+  <tr data-key="wave_region"><td>Animation region</td><td>Where. <span class="path">volume</span> is
+      the whole space inside the absorber — board and air — drawn as a 3D cloud
+      you can turn, with a density and a cut-away control on the page; the
+      board inside it (and over a slice) is drawn as an outline, a solid or
+      see-through, its copper and its substrate each picked apart.
+      <span class="path">along</span> is the vertical cut through the feed: the
+      wave leaving the board, above and below it.
+      <span class="path">board</span> is a slice through the board's
+      dielectric: the wave running down the lines.</td>
+      <td>antenna: volume · sweep: board</td></tr>
+  <tr data-key="wave_layer"><td>Animation layer</td><td>Which dielectric a slice through the board
+      goes through: the one next to the feed's copper (each port's own, on a
+      sweep), or any gap between two copper layers of a multi-layer board —
+      <em>In1_Cu – In2_Cu</em> shows the core of a four-layer board, say, and a
+      stripline buried in it. Picking a gap switches the region to
+      <span class="path">board</span>, and picking the volume or the cut puts
+      the layer back, so the two always say what is recorded.</td>
+      <td>next to the feed's copper</td></tr>
+  <tr data-key="wave_budget_mb"><td>Animation memory (MB)</td><td>The most memory the frames may take
+      — a ceiling, not an allocation: a run records a frame every few dozen
+      steps and takes only what those come to. A volume is merged into at most
+      ~131&nbsp;000 voxels, about 128&nbsp;kB a frame, so the default holds
+      about eight thousand of them (far fewer for a differential pair recorded
+      as <span class="path">e</span> or <span class="path">h</span>). The file
+      the page loads grows with the recording, so lower it if the animation
+      is slow to open.</td><td>1024 (1&nbsp;GB)</td></tr>
 </table>
 
 <h2>Advanced · Ground</h2>
 <table>
   <tr><th>Setting</th><th>What it does</th><th>Default</th></tr>
-  <tr><td>Ground check</td><td>Whether a port with no DC path to ground stops the
-      run (<span class="path">strict</span>), warns
+  <tr data-key="ground_check"><td>Ground check</td><td>Whether a port with no
+      DC path to ground stops the run (<span class="path">strict</span>), warns
       (<span class="path">warn</span>) or is ignored
       (<span class="path">off</span>).</td><td>strict</td></tr>
-  <tr><td>Connectivity raster (mm)</td><td>The bitmap the copper is read on for
-      that check and the automatic tie — never the mesh.</td><td>0 = auto</td></tr>
-  <tr><td>Auto ground/source radius (mm)</td><td>How far from the feed the
-      automatic reference search may look.</td><td>0 = from the port</td></tr>
+  <tr data-key="min_raster_mm"><td>Connectivity raster (mm)</td><td>The bitmap
+      the copper is read on for that check and the automatic tie — never the
+      mesh. Set one only to look finer still: its memory grows with the square
+      of the resolution.</td>
+      <td>0 = auto (the finer of 0.1&nbsp;mm and half the narrowest fed
+      trace)</td></tr>
+  <tr data-key="auto_ground_radius_mm"><td>Auto ground/source radius (mm)</td>
+      <td>How far from the feed the automatic reference search may look.</td>
+      <td>0 = from the port (half the feed gap + two run limits + a trace
+      width)</td></tr>
 </table>
 
 <h2>Advanced · Markers</h2>
 <table>
   <tr><th>Setting</th><th>What it does</th><th>Default</th></tr>
-  <tr><td>Marker layer</td><td>The User layer this plugin's markers are drawn
+  <tr data-key="marker_layer"><td>Marker layer</td><td>The User layer this plugin's markers are drawn
       on, <span class="path">User.1</span>–<span class="path">User.9</span>.</td>
       <td>User.2</td></tr>
 </table>

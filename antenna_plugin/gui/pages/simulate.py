@@ -1,14 +1,15 @@
 """SimulatePage: the settings/run view of the shell.
 
 A pages.base.BookPage composed entirely of form sections (gui.sections): the
-target form, the Feed marker box, the Speed/accuracy slider, the Run section
-(what starts and ends a run), the Results box (what it left behind) and the
-Advanced pane all live in the scroll, followed by the run log, with the
-pre-flight banner docked under it. The page owns no widgets of its own — it
-just wires the sections together, contributes its share of the per-project
-settings file
-(``settings_snapshot`` / ``settings_restore``; the shell writes it) and stops the
-run on close; the shell owns the window and the pre-flight refresh on focus.
+target form, the Feed marker box (the Ports box from a second port), the Speed
+/ optimization slider, the Animation tick, the Run section (what starts and
+ends a run), the Results box (what it left behind) and the Advanced pane all
+live in the scroll, followed by the run log, with the pre-flight banner docked
+under it. The page owns no widgets of its own — it just wires the sections
+together, contributes its share of the per-project settings file
+(``settings_snapshot`` / ``settings_restore``; the shell writes it) and stops
+the run on close; the shell owns the window and the pre-flight refresh on
+focus.
 
 The one non-widget service it owns is the viewer hub (gui.viewers.ViewerHub):
 the embedded HTML windows its results and guides open in, which the wizard page
@@ -31,7 +32,9 @@ import wx
 
 from ...emkit.gui.sections import (
     AdvancedSection,
-    FeedMarkerSection,
+    AnimationSection,
+    CellSizeSection,
+    ExcitationGroup,
     IntroSection,
     LogSection,
     PreflightBanner,
@@ -39,7 +42,13 @@ from ...emkit.gui.sections import (
     SpeedSection,
 )
 from ...emkit.gui.viewers import ViewerHub
-from ..sections import PatternFreqSection, RunSection
+from ...emkit.portset import COUNT_KEY
+from ..sections import (
+    AntennaPortsSection,
+    BeamSection,
+    PatternFreqSection,
+    RunSection,
+)
 from .designform import DesignFormPage
 
 
@@ -70,12 +79,27 @@ class SimulatePage(DesignFormPage):
             ),
         )
         self.form = PatternFreqSection(self, body)
-        self.feed = FeedMarkerSection(self, body)
+        # The Feed marker box -- the Ports box, folded at one port: the array
+        # controls show from a second port (sections.ports).
+        self.feed = AntennaPortsSection(self, body)
+        # What the ports do together: hidden until a second port, live from two
+        # driven ones (sections.beam).
+        self.beam = BeamSection(self, body, self.feed)
         self.speed = SpeedSection(self, body)
+        self.cell_size = CellSizeSection(self, body)
+        # Whether the run records the wave animation: this page's own, off the
+        # shared model (a designer's scan records none). What it records is
+        # its own group in the Advanced pane below (build_advanced).
+        self.animation = AnimationSection(self, body)
         self.run = RunSection(self, body)
         # What the runs left behind (grid / report), re-openable without a
         # re-run; the run section hands its fresh pages to this one too.
         self.results = RunResultsSection(self, body)
+        # What drives the feed -- a pulse or a continuous wave: this page's
+        # own (a designer's scan scores a band, which only the pulse measures),
+        # drawn as a group of the Advanced pane, and it relabels the Run
+        # section's Auto time, so it comes after Run and before the pane.
+        self.excitation = ExcitationGroup(self)
         # Advanced sits below Run; it builds the Marker-layer picker (owned by
         # the Feed section) into its pane, so feed is built first.
         self.advanced = AdvancedSection(self, body)
@@ -83,6 +107,7 @@ class SimulatePage(DesignFormPage):
         # the toggles to the default preset, now that both exist.
         self.speed.set_optimizations(self.advanced)
         self.speed.apply_default()
+        self.cell_size.attach()
         # The run log ends the scrolled body; point log_ctrl at it before
         # anything logs (settings load, pre-flight refresh below).
         self.log_section = LogSection(self, body)
@@ -96,6 +121,8 @@ class SimulatePage(DesignFormPage):
 
         self.load_settings()  # restore the last-used form, if any
         self.banner.refresh()
+        # The pre-flight judges the markers at the port count, so it follows it.
+        self.feed.listeners.append(self._ports_moved)
 
     def on_activate(self, visible):
         """The window regained the focus: re-check pre-flight, whether or not
@@ -110,6 +137,10 @@ class SimulatePage(DesignFormPage):
         if not self.run.running:
             self.banner.refresh()
         self.feed.refresh_status()
+
+    def _ports_moved(self):
+        if not self.run.running:
+            self.banner.refresh()
 
     def shutdown(self):
         """Stop a run in flight (the run section owns the solver process) and
@@ -133,22 +164,45 @@ class SimulatePage(DesignFormPage):
         designer's into its Scan section)."""
         return self.run.knobs
 
+    def contribute(self, params):
+        """This page's own run parameters: the ports and the beam (from two
+        ports), the Animation tick and the excitation."""
+        params.update(self.feed.port_snapshot())
+        self.beam.contribute(params)
+        self.animation.contribute(params)
+        self.excitation.contribute(params)
+
     # --- persisted form (emkit.settings) -----------------------------------
-    # This page's share of the settings file is exactly what the shared model
-    # carries (Design target, Advanced, the marker section's feed-width /
-    # Feed-layer / Marker-layer picks and the pass knobs), so it is that
-    # same snapshot/restore pair. It is written from here for the whole window
-    # -- a designer edits the same values through its own widgets, and the shell
-    # pushes the model onto this page before saving. The saving itself is the
-    # shell's (one file for every page) -- BookPage.save_settings.
+    # This page's share of the settings file is what the shared model carries
+    # (Design target, Advanced, the marker section's feed-width / Feed-layer /
+    # Marker-layer picks and the pass knobs) -- that same snapshot/restore
+    # pair -- plus the Animation tick and the Excitation, which no designer
+    # shows. It is written
+    # from here for the whole window -- a designer edits the same values
+    # through its own widgets, and the shell pushes the model onto this page
+    # before saving. The saving itself is the shell's (one file for every
+    # page) -- BookPage.save_settings.
     def settings_snapshot(self):
         """The page's form as a flat string dict (DesignFormPage)."""
-        return self.shared_snapshot()
+        return {
+            **self.shared_snapshot(),
+            **self.feed.port_snapshot(),
+            **self.beam.snapshot(),
+            **self.animation.snapshot(),
+            **self.excitation.snapshot(),
+        }
 
     def settings_restore(self, data):
         """Set those fields from a ``settings_snapshot`` dict and re-derive the
         UI they feed (DesignFormPage)."""
         self.shared_restore(data)
+        # The port keys: a file with none is one port, folded -- whatever the
+        # box was showing before.
+        self.feed.restore({COUNT_KEY: "1", **data})
+        self.feed.refresh_status()
+        self.beam.restore(data)
+        self.animation.restore(data)
+        self.excitation.restore(data)
 
     # _on_pane_changed / _relayout_scroll come from pages.base.BookPage, which
     # re-wraps the full-width prose labels (WrapLabel) on resize.

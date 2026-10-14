@@ -137,19 +137,31 @@ class PatternFreqSection(Section):
         hold the new pick's numbers, so there is nothing left of the old one to
         write back."""
         self.saved.on_pick()
-        app = self.saved.entry()
-        if app is not None:
-            self._syncing_app = True  # ChangeValue: no EVT_TEXT, no snap back
-            self.freq.ChangeValue(f"{app.f0_ghz:g}")
-            if app.bandwidth_mhz:
-                self.bandwidth.ChangeValue(f"{app.bandwidth_mhz:g}")
-            if app.impedance_ohm:
-                self.impedance.ChangeValue(f"{app.impedance_ohm:g}")
-            if app.return_loss_db:
-                self.return_loss.ChangeValue(f"{app.return_loss_db:g}")
-            self._syncing_app = False
+        self._fill_from_pick()
         self.sync_custom_fields()
         self.update_hint()
+
+    def _fill_from_pick(self):
+        """Put the picked application's own numbers in the four fields, leaving
+        whatever is there for what it says nothing about (a target may leave its
+        impedance or return loss free). Does nothing on ``Custom…``, where the
+        fields *are* the target.
+
+        Also what a restore does, because the file no longer carries these four
+        behind a named pick (``snapshot``): the pick is the target there, and
+        the fields are re-derived from it exactly as picking it would."""
+        app = self.saved.entry()
+        if app is None:
+            return
+        self._syncing_app = True  # ChangeValue: no EVT_TEXT, no snap back
+        self.freq.ChangeValue(f"{app.f0_ghz:g}")
+        if app.bandwidth_mhz:
+            self.bandwidth.ChangeValue(f"{app.bandwidth_mhz:g}")
+        if app.impedance_ohm:
+            self.impedance.ChangeValue(f"{app.impedance_ohm:g}")
+        if app.return_loss_db:
+            self.return_loss.ChangeValue(f"{app.return_loss_db:g}")
+        self._syncing_app = False
 
     def _on_freq_edit(self, event=None):
         """Hand-editing the frequency snaps the picker to 'Custom…' -- unless
@@ -200,13 +212,27 @@ class PatternFreqSection(Section):
     def snapshot(self):
         """This section's fields as a flat string dict (see gui.model /
         emkit.settings): the application pick, the frequency, and the Custom
-        band / impedance / return loss."""
+        band / impedance / return loss.
+
+        **Behind a named pick the four go out blank**, which is what they are:
+        the pick carries its own frequency, band, impedance and return loss and
+        those fields are read on ``Custom…`` only (``runjob.form_params``).
+        Written out with the pick's numbers in them they looked like the target
+        -- a file saying `app: Wi-Fi 2.4 GHz` over a plausible `freq: 2.45`,
+        where retuning the frequency edits a line nothing reads. Blank says the
+        line above answers it, and is the same state the window shows: the
+        fields are hidden behind a named pick, so there is nothing on screen
+        these were the value of."""
+        typed = self.saved.is_typing()
+        fields = {
+            "freq": self.freq,
+            "bandwidth": self.bandwidth,
+            "impedance": self.impedance,
+            "return_loss": self.return_loss,
+        }
         return {
             "app": self.app.GetStringSelection(),
-            "freq": self.freq.GetValue(),
-            "bandwidth": self.bandwidth.GetValue(),
-            "impedance": self.impedance.GetValue(),
-            "return_loss": self.return_loss.GetValue(),
+            **{key: ctrl.GetValue() if typed else "" for key, ctrl in fields.items()},
         }
 
     def restore(self, data):
@@ -227,6 +253,11 @@ class PatternFreqSection(Section):
             self.impedance.ChangeValue(data["impedance"])
         if "return_loss" in data:
             self.return_loss.ChangeValue(data["return_loss"])
+        # A named pick's own numbers are not in the file (``snapshot``), so they
+        # are read back off the pick -- the fields hold what they would hold had
+        # the user just chosen it, which is what they are for: something to bend
+        # after dropping to 'Custom…'.
+        self._fill_from_pick()
 
     # --- values ---------------------------------------------------------------
     def freq_ghz(self, default=None):

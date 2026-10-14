@@ -22,7 +22,7 @@ lines (~5/s); posting one is appending ``stop\\n`` or ``sample\\n``. A file
 was chosen over the OS's own process-signalling exactly because this plugin
 lives inside a GUI host: Windows has no per-process signals, and delivering
 console control events from inside KiCad meant attaching to the solver's
-console -- a dance that twice took KiCad down (see dev_docs/interruptible-runs.md
+console -- a dance that twice took KiCad down (see docs/interruptible-runs.md
 for the post-mortems). Appending to a file has no failure mode that can touch
 the host, works the same on every OS, and the solver acknowledges on its own
 stdout (``--- Report sample:`` / ``Wrote outputs to``), which the session
@@ -57,14 +57,24 @@ KiCad (tests/test_runcontrol.py).
 
 import os
 
-# The control file's name, next to the run's pcb.yaml (the solver's cwd).
-_CONTROL_NAME = "run.ctl"
+# What the control file is called, beside the config whose run it steers.
+_CONTROL_SUFFIX = ".ctl"
 
 
 def control_path(yaml_path):
     """Where the control file for the run driven by ``yaml_path`` lives:
-    beside the yaml, so it stays with the run directory it belongs to."""
-    return os.path.join(os.path.dirname(os.path.abspath(yaml_path)), _CONTROL_NAME)
+    beside the yaml and named after it, so it stays with the run directory it
+    belongs to *and* with the one run in it that it steers.
+
+    Named after the config rather than called ``run.ctl``, because one board's
+    simulation folder is shared by every flow installed on the machine and each
+    flow's config has its own name (``simulate.CONFIG_FILE``): one fixed name
+    here would mean a ``run stop`` aimed at one flow's solve landing in the
+    file the other flow's solve is polling.
+    """
+    yaml_path = os.path.abspath(str(yaml_path))
+    stem = os.path.splitext(os.path.basename(yaml_path))[0]
+    return os.path.join(os.path.dirname(yaml_path), stem + _CONTROL_SUFFIX)
 
 
 # The solver arms POSIX signal handlers whenever it can and announces them in

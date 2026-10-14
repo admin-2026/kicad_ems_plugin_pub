@@ -1,7 +1,7 @@
 """Several passes at once: the warning, and who the shell counts as running.
 
 The shell can drive one run plus one scan per design, and they really do run
-together (dev_docs/concurrent-runs.md). Nothing stops that here -- what is tested
+together (docs/concurrent-runs.md). Nothing stops that here -- what is tested
 is the consent and the bookkeeping behind it: a second pass warns, naming what
 is already in flight; a declined one changes nothing at all; and every way a
 pass can end takes it back out of the live list, so a warning is never about a
@@ -30,7 +30,7 @@ from bare_package import load, run_module_tests  # noqa: E402
 registry = load("design.registry")
 runlock = load("emkit.sim.runlock")
 solver = load("emkit.gui.sections.solver")
-run_section = load("gui.sections.run")
+run_section = load("emkit.gui.sections.run")
 
 # The one board every section in a test shares. Reset by _passes / _run_section,
 # which is what "a just-opened shell on a board nothing has run on" means now
@@ -81,12 +81,20 @@ def _on_the_board(section):
     return section
 
 
+class _CellSize:
+    """The Cell size section, whose Scan button the Run section gates."""
+
+    def set_scan_enabled(self, flag, tip):
+        self.scan_enabled = flag
+
+
 class _RunPage:
     """Just what the Run section reads off its page while being built."""
 
     def __init__(self):
         self.scroll = object()
         self.lines = []
+        self.cell_size = _CellSize()
 
     def register_wrap(self, label):
         pass
@@ -203,10 +211,12 @@ def test_each_pass_names_itself_by_what_it_runs():
     # to if the user would rather stop that pass instead.
     _passes()  # a board of its own; nothing is claimed on it
     section = _run_section()
-    section._grid_only = False
+    section._mode = "full"
     assert section.busy_label == "the simulation run"
-    section._grid_only = True
+    section._mode = "grid"
     assert section.busy_label == "the grid pass on the Simulate page"
+    section._mode = "cells"
+    assert section.busy_label == "the cell-size scan on the Simulate page"
 
     for design in registry.DESIGNS:
         scan = scan_harness._section(design)
@@ -237,7 +247,7 @@ def test_the_scan_asks_before_it_touches_the_board():
     other._claim()
     scan = _on_the_board(scan_harness._section(registry.DESIGNS[0]))
     _decline(scan)
-    scan.on_scan()
+    scan.on_start()
     assert scan.asked == [["the simulation run"]]
     assert scan.running is False
     assert scan._spliced is None  # nothing was planned or spliced
@@ -251,7 +261,7 @@ def test_an_accepted_scan_carries_on_into_the_pass():
     other._claim()
     scan = _on_the_board(scan_harness._section(registry.DESIGNS[0]))
     scan._confirm_concurrent = lambda others: True
-    scan.on_scan()
+    scan.on_start()
     assert scan._status_label.GetLabel() == "No board is open."
 
 

@@ -84,30 +84,34 @@ RUN set -eux; \
 
 # An AI agent, if that is what you are building this for
 # ------------------------------------------------------
-# None ships. Which agent -- and the terms it is used under, and the account it
-# bills -- is yours to choose, and baking one in would be choosing for you.
+# None ships: which agent -- its terms, and the account it bills -- is yours to
+# choose. Uncomment the Node.js block and the CLIs you want, then rebuild
+# (`<product>-agent docker --fresh` does both). They then stand beside the
+# command line above, with KiCad, the plugin and the solver, and with nothing
+# of yours in reach but the project mounted at /work.
 #
-# Add it here and it stands beside the command line above: inside, with KiCad,
-# the plugin and the solver, and with nothing of yours in reach but the
-# directory you mount. Most of them are a package away -- a Node-based CLI, for
-# instance:
+# RUN set -eux; \
+#     export DEBIAN_FRONTEND=noninteractive; \
+#     apt-get update; \
+#     apt-get install -y --no-install-recommends nodejs npm; \
+#     rm -rf /var/lib/apt/lists/*
 #
-#     RUN set -eux; \
-#         export DEBIAN_FRONTEND=noninteractive; \
-#         apt-get update; \
-#         apt-get install -y --no-install-recommends nodejs npm; \
-#         npm install -g <the agent's package>; \
-#         rm -rf /var/lib/apt/lists/*
+# Claude Code (`claude`):
+# RUN npm install -g @anthropic-ai/claude-code
 #
-# Then start it yourself, rather than through the entrypoint's verbs:
+# Codex (`codex`):
+# RUN npm install -g @openai/codex
 #
-#     docker run --rm -it -v "$PWD:/work" -e <ITS_API_KEY> <image> <the agent>
+# OpenCode (`opencode`):
+# RUN npm install -g opencode-ai
 #
-# Two things such a container needs that a solve does not, and neither belongs
-# in this file: a network -- a solve is started with --network none, and an
-# agent cannot reach its model that way -- and its key, which is `-e` at the
-# docker run, never a line in here. A key written into a Dockerfile is in the
-# image, and stays in it.
+# A container made by `<product>-agent docker` has a network (a solve's never
+# does), which an agent needs to reach its model. Log in from inside, or pass
+# the key at the `docker run` (`-e ANTHROPIC_API_KEY`, `-e OPENAI_API_KEY`,
+# whichever provider OpenCode is pointed at) -- never as a line
+# in here: a key written into a Dockerfile is in the image, and stays in it.
+# HOME is /work, so a login is saved in the project folder (.claude*, .codex/,
+# .local/share/opencode/): keep those out of version control.
 
 # /work is the mount point and the home directory both. A run is given the
 # caller's uid on Linux, and that uid has no passwd entry in here -- so HOME

@@ -38,6 +38,16 @@ stacked over the area" warning into its opposite (markers/area_checks.py). It
 offers every copper layer but the feed's, and follows that pick as it moves. A
 design that wants no plane builds no picker.
 
+Each layer pick shares its row with a **net** pick (the core's
+``emkit.gui.netpick.NetPick``, one class for every such row in either product,
+following one rule): the copper the wizard eventually places on
+that layer is a pad on a face and filled zones between them, so the net is
+asked for exactly while the row's own layer is an inner one — a pad's net is
+the board's to give, a zone's is nobody's until somebody picks one. Both sit on
+``NO_NET`` until the user picks, and both are read at placement time rather
+than scanned with the candidate — a net is board wiring, not something the
+simulation ever saw.
+
 And, under the feed width and built like it, one control that is not a reading
 of the board but a lever on it: **Angle** (``_build_angle``) — a slider to sweep
 the marker round and a box to type the exact figure. KiCad turns a selection by
@@ -76,10 +86,17 @@ written from it.
 import pcbnew
 import wx
 
+from ...design import placement
 from ...emkit.gui.board import board_edge_span_mm
+from ...emkit.gui.netpick import LAYER_W, NO_NET, NetPick  # noqa: F401  (NO_NET: tests)
 from ...emkit.gui.sections.marker import GAP_DEFAULT, MARKER_LAYERS, FeedMarkerSection
 from ...emkit.gui.theme import PAD, ROW, bolded
-from ...emkit.gui.widgets import UnitSlider, set_choice, set_tip
+from ...emkit.gui.widgets import (
+    angle_slider,
+    fill_layer_choice,
+    set_choice,
+    set_tip,
+)
 from ...emkit.markers import feed_marker
 from ...legacy import area_marker_v1
 from ...markers import area_marker
@@ -101,12 +118,10 @@ MAX_SIDE_MM = 200.0
 # ask for.
 FEED_GAP_MM = GAP_DEFAULT / 100.0
 
-# The Angle slider's positions are tenths of a degree over a whole turn, so the
-# slider reaches every angle the field can be typed: a marker is turned to face
-# the ground pour, and a tenth of a degree is finer than that ask ever is. 360
-# and 0 are the same marker -- a sweep that ends there reads back as 0.
-ANGLE_SCALE = 10
-ANGLE_RANGE = (0, 360 * ANGLE_SCALE)
+# The Angle control itself is the core's (widgets.angle_slider): every flow
+# that marks an area needs the one thing the board cannot say, in the same
+# degrees. What is this section's is what it turns -- this marker, feed arrow
+# and all (_on_angle).
 
 # How the area is edited, said on its own bold line under the status line
 # whenever that describes a placed marker -- the one instruction in this box
@@ -115,6 +130,21 @@ ANGLE_RANGE = (0, 360 * ANGLE_SCALE)
 # -- KiCad draws its group's name over it, and that name ends in these words
 # (area_marker.HINT_TEXT) -- so the window and the board agree.
 EDIT_HINT = f"In the PCB editor, {area_marker.HINT_TEXT}."
+
+
+FEED_NET_TIP = (
+    "The board net for the antenna's own copper, which on this layer is placed "
+    "as filled zones — KiCad draws no pad between the faces. Zones land on the "
+    "net you give them, and the feed pad joins the same net. Asked only for an "
+    "inner layer: on the top or bottom copper the antenna *is* the pad, and "
+    "takes the net of the track you route to it"
+)
+GROUND_NET_TIP = (
+    "The board net for the ground plane placed with the antenna — your ground "
+    "net, on a board that has one. Asked only for an inner layer, where the "
+    "plane is placed as a filled zone; on the top or bottom copper it is a pad "
+    "of the footprint, whose net you give it as you would any other pad's"
+)
 
 
 def _v1_markers(n):
@@ -146,6 +176,9 @@ class AreaSection(FeedMarkerSection):
         "area or the arrow to move the feed, move (M) / rotate (R) it in the "
         "editor, or delete it (Del) and Place again."
     )
+    # Nothing before there is one: this button wears no drawing to explain
+    # (the base's tip is the feed marker's picture, which this box doesn't have).
+    _PLACE_TIP = ""
     # A one-shot line waiting to go in front of whatever this section says next
     # (_upgrade_old_markers / _set_status). A class attribute, so it is there
     # before the first status line is written.
@@ -164,10 +197,22 @@ class AreaSection(FeedMarkerSection):
         self._build_angle(p, grid)  # under the width, the section's other knob
         box.Add(grid, 0)
 
-        layer_grid = wx.FlexGridSizer(2, ROW, PAD)
-        self.build_feed_layer(p, layer_grid)
+        # One row per layer the wizard puts copper on: the layer, then the net
+        # that copper joins (four cells -- label, layer, "net", net), so the
+        # pick and its consequence are read together instead of a column of
+        # dropdowns apart.
+        layer_grid = wx.FlexGridSizer(4, ROW, PAD)
+        self.build_feed_layer(p, layer_grid, width=LAYER_W)
+        self.feed_net = NetPick(p, layer_grid, self.feed_layer_name, FEED_NET_TIP)
         self._build_ground_layer(p, layer_grid)
         box.Add(layer_grid, 0, wx.EXPAND | wx.TOP, ROW)
+        # Moving either layer pick moves its row's net question with it (a face
+        # has none), and the feed pick also decides what the ground pick may
+        # offer. One handler per picker, because a second Bind on the same
+        # choice would shadow the first.
+        self.feed_layer.Bind(wx.EVT_CHOICE, lambda event: self._feed_layer_changed())
+        if self.ground_layer is not None:
+            self.ground_layer.Bind(wx.EVT_CHOICE, lambda event: self._net_rows())
 
         # The button comes after the settings it places the marker with, as the
         # feed marker's does (sections.marker._build_controls): the picks are
@@ -189,19 +234,23 @@ class AreaSection(FeedMarkerSection):
         self.add_to_body(body, box)
 
     def _build_ground_layer(self, pane, grid):
-        """The Ground-layer picker (two cells of ``grid``, under the Feed
-        layer), for a design that radiates against a plane rather than against
-        the pour it reaches through the feed edge (``needs_ground_plane`` --
-        the patch, and nothing else so far). A design that doesn't want one
-        gets no widget at all, and ``ground_layer_name`` answers "" for it:
-        an empty picker on a monopole page would be a question with no answer.
+        """The Ground-layer row (four cells of ``grid``, under the Feed layer's
+        -- the picker and the net its copper joins), for a design that radiates
+        against a plane rather than against the pour it reaches through the
+        feed edge (``needs_ground_plane`` -- the patch, and nothing else so
+        far). A design that doesn't want one gets no widget at all, and
+        ``ground_layer_name`` answers "" for it: an empty picker on a monopole
+        page would be a question with no answer.
 
         It names the layer the plane goes on -- and the plane is part of what
         gets simulated: a pass splices the area rectangle onto it
         (design/wizard_scan.py) so every candidate has its reference whether or
         not the board is poured there yet, and the sweep preview sketches that
-        same rectangle (gui/sections/scan.py). Nothing here pours a zone on the
-        user's board, though; the splice lives in the scan's own gerber copies.
+        same rectangle (gui/sections/scan.py). Nothing here pours a *zone* on
+        the user's board -- the splice lives in the scan's own gerber copies --
+        but the same rectangle is placed on this layer as a zone of the
+        generated footprint (design/footprints.py), so the antenna that ships
+        is the two conductors that were measured.
         The pick also tells the advisory checks which layer is the antenna's
         reference: copper under the area stops being a warning there, since it
         is the antenna working (markers/area_checks.py).
@@ -213,29 +262,27 @@ class AreaSection(FeedMarkerSection):
         away. The layer the antenna is *fed* on is not offered at all
         (``_refresh_ground_choices``)."""
         if not self.page.design.needs_ground_plane:
-            self.ground_layer = None
+            self.ground_layer = self.ground_net = None
             return
-        from ...emkit.gui.widgets import FIELD_W
-
         grid.Add(wx.StaticText(pane, label="Ground layer"), 0, wx.ALIGN_CENTER_VERTICAL)
-        self.ground_layer = wx.Choice(pane, size=(FIELD_W, -1))
-        self._refresh_ground_choices()
+        self.ground_layer = wx.Choice(pane, size=(LAYER_W, -1))
         # The feed pick decides what is left to choose from, so the list is
-        # rebuilt whenever it moves -- by the user here, by a page switch in
-        # ``restore``.
-        self.feed_layer.Bind(
-            wx.EVT_CHOICE, lambda event: self._refresh_ground_choices()
-        )
+        # rebuilt whenever it moves -- by the user (``_feed_layer_changed``),
+        # by a page switch in ``restore``.
+        self._refresh_ground_choices()
         set_tip(
             self.ground_layer,
             "The copper layer carrying the ground plane this antenna radiates "
             "against. Every candidate is simulated over a plane covering the "
             "antenna area on it — spliced into the scan's own gerbers, and "
-            "sketched on the board by the preview — so pour your real plane "
-            "there before you fabricate. The Feed layer is not offered: the "
-            "antenna and the plane it radiates against cannot share a layer",
+            "sketched on the board by the preview — and the placed footprint "
+            "carries that same rectangle here, as a pad on the top or bottom "
+            "copper and a filled zone in between. The Feed layer is not "
+            "offered: the antenna and the plane it radiates against cannot "
+            "share a layer",
         )
-        grid.Add(self.ground_layer, 0)
+        grid.Add(self.ground_layer, 0, wx.ALIGN_CENTER_VERTICAL)
+        self.ground_net = NetPick(pane, grid, self.ground_layer_name, GROUND_NET_TIP)
 
     def _refresh_ground_choices(self):
         """Fill the Ground-layer picker with the board's copper layers **less
@@ -250,15 +297,10 @@ class AreaSection(FeedMarkerSection):
         from ...emkit.gui.board import board_layer_names
 
         copper, _ = board_layer_names()
-        names = [name for name in copper if name != self.feed_layer_name()]
-        current = self.ground_layer.GetStringSelection()
-        self.ground_layer.Clear()
-        for name in names:
-            self.ground_layer.Append(name)
-        if current in names:
-            self.ground_layer.SetStringSelection(current)
-        elif names:
-            self.ground_layer.SetSelection(len(names) - 1)
+        fill_layer_choice(
+            self.ground_layer,
+            [name for name in copper if name != self.feed_layer_name()],
+        )
 
     def ground_layer_name(self):
         """The Ground-layer pick (copper layer suffix), or "" for a design
@@ -267,16 +309,84 @@ class AreaSection(FeedMarkerSection):
             return ""
         return self.ground_layer.GetStringSelection()
 
+    # --- the nets the placed copper joins -------------------------------------
+    def _net_picks(self):
+        """The rows that ask for a net -- the feed's always, the ground's for a
+        design that has a plane to put on one."""
+        return [pick for pick in (self.feed_net, self.ground_net) if pick]
+
+    def _net_rows(self):
+        """Put every net row back in step with the layer it belongs to (a face
+        asks nothing) and lay the box out again around what is left."""
+        for pick in self._net_picks():
+            pick.show()
+        self._relayout()
+
+    def _feed_layer_changed(self):
+        """The Feed layer pick moved: the ground picker offers everything but
+        it -- which can move the ground pick too, and with it that row's own
+        net question -- so both rows are put back in step afterwards. One
+        handler, since wx runs only the last thing bound to a control's
+        EVT_CHOICE."""
+        if self.ground_layer is not None:
+            self._refresh_ground_choices()
+        self._net_rows()
+
+    def refresh_nets(self):
+        """Re-read the board's nets into every net picker, each of which also
+        puts itself back in step with the layer it belongs to -- the feed pick
+        is shared with the other page's marker box, so it can have moved since
+        this one was last looked at."""
+        for pick in self._net_picks():
+            pick.refresh()
+        self._relayout()
+
+    def feed_net_name(self):
+        """The net the antenna's own copper joins, "" for none -- including on
+        F.Cu/B.Cu, where that copper is the pad's and takes the net of the
+        track routed to it."""
+        return self.feed_net.name()
+
+    def ground_net_name(self):
+        """The net the placed ground plane joins, "" for none (and for a design
+        that has no plane to put on one)."""
+        return self.ground_net.name() if self.ground_net else ""
+
     # --- shared / persisted state ---------------------------------------------
+    def design_picks(self):
+        """The picks this box makes that belong to the *design* rather than to
+        the board's form: the Ground layer and the net each placed copper layer
+        joins, under the names ``restore`` reads them back by.
+
+        They are saved in this designer's own namespace
+        (``scan.<design>.<key>``, pages/wizard.py) rather than as form-wide
+        keys, the way the geometry rows are: another design radiating against
+        another layer, or joining another net, must not overwrite this one's.
+        An empty value is a pick nobody has made (and, for a net, a layer whose
+        copper is a pad, whose net is the board's to give) -- the page leaves
+        those out of the file rather than writing a blank line.
+
+        The names are the file's, so the command line reads the same keys
+        (``design/placement.py``: ``form_ground_layer`` / ``form_nets``)."""
+        return {
+            "ground_layer": self.ground_layer_name(),
+            "feed_net": self.feed_net_name(),
+            "ground_net": self.ground_net_name(),
+        }
+
     def snapshot(self):
         """The base's picks plus the Ground layer, for the design that has one.
         It rides the shared form like the feed picks do, so the pick follows
         the user from page to page -- but it is *saved* in its designer's own
         namespace, since the layer a design radiates against belongs to that
-        design (pages/wizard.py builds the file's key)."""
+        design (pages/wizard.py builds the file's key). So do the nets, which
+        ride along the same way (``design_picks``)."""
         data = super().snapshot()
         if getattr(self, "ground_layer", None) is not None:
             data["ground_layer"] = self.ground_layer.GetStringSelection()
+        data["feed_net"] = self.feed_net.name()
+        if self.ground_net:
+            data["ground_net"] = self.ground_net.name()
         return data
 
     def restore(self, data):
@@ -286,6 +396,16 @@ class AreaSection(FeedMarkerSection):
             # standing) before the ground pick is applied.
             self._refresh_ground_choices()
             set_choice(self.ground_layer, data.get("ground_layer"))
+        # Both layers may have arrived at something else -- the feed pick is
+        # shared with the other page's marker box, the ground pick has just
+        # been restored -- and each row's net question belongs to whatever its
+        # layer says now.
+        self._net_rows()
+        # After the rows, so a net saved for a layer that is one again is put
+        # back on the picker that is showing.
+        self.feed_net.set(data.get("feed_net"))
+        if self.ground_net:
+            self.ground_net.set(data.get("ground_net"))
 
     def _build_angle(self, pane, grid):
         """The Angle row (three cells of ``grid``, under the Feed width it is
@@ -301,25 +421,17 @@ class AreaSection(FeedMarkerSection):
         type; the marker is a group, so R alone can never reach 37.5°. The
         size, the feed's place and everything else stay on the board where the
         user drags them."""
-        self.angle = UnitSlider(
+        self.angle = angle_slider(
             grid,
             pane,
-            "Angle",
-            ANGLE_RANGE,
-            0,
-            ANGLE_SCALE,
             self._on_angle,
-            fmt="{:.1f}".format,
-            editable=True,
-            suffix="°",
-            value_w=56,
-        )
-        self.angle.set_tip(
-            "Turn the placed marker, in degrees counter-clockwise (0 = as "
-            "placed, feed along the bottom edge). KiCad's own R turns it in "
-            "whole rotation steps; this is how it reaches an angle between "
-            "them — type one in the box for an exact figure. Everything else "
-            "about the marker is dragged on the board."
+            tip=(
+                "Turn the placed marker, in degrees counter-clockwise (0 = as "
+                "placed, feed along the bottom edge). KiCad's own R turns it "
+                "in whole rotation steps; this is how it reaches an angle "
+                "between them — type one in the box for an exact figure. "
+                "Everything else about the marker is dragged on the board."
+            ),
         )
 
     # --- values ---------------------------------------------------------------
@@ -352,34 +464,24 @@ class AreaSection(FeedMarkerSection):
     def _on_feed_width(self):
         """The Feed-width slider moved: redraw the marker's triangle at the new
         width (the repin writes the whole arrow anyway) and re-describe it. A
-        repin that failed keeps its own message on the status line."""
-        self.marker_width.sync_label()
+        repin that failed keeps its own message on the status line. The
+        readout is the slider's own business (``UnitSlider._slid``)."""
         if self._apply_live():
             self.refresh_status()
 
-    def _on_angle(self):
-        """The Angle slider moved, or a figure was typed into its box: turn the
-        placed marker to it (``area_marker.rotate_marker``). With no marker on
-        the board there is nothing to turn — the control sits at 0 and the
-        status line already says to Place one. A box holding something that
-        isn't a number yet ("-", "3e") never reaches here: UnitSlider commits
-        only what parses, and only when it moves the slider. A turn that failed
-        keeps its own message on the status line."""
-        markers = self._markers()
-        if not markers:
-            return
-        try:
-            area_marker.rotate_marker(markers[0], self.angle.value(), self.tri_w_mm())
-            pcbnew.Refresh()
-        except Exception as exc:
-            self._set_status(f"✗ {exc}")
-            return
+    def _rotate_marker(self, marker):
+        """Turn the placed marker to the Angle control's figure, feed arrow and
+        all (``area_marker.rotate_marker``, which repins the arrow onto the
+        turned edge). The handler around this is the base's."""
+        area_marker.rotate_marker(marker, self.angle.value(), self.tri_w_mm())
+        pcbnew.Refresh()
+
+    def _after_turn(self):
+        """What follows the marker round: the drawn candidate, which solves in
+        the marker's frame and so is redrawn at the new angle, the advisory
+        checks over it, and the status line. ``keep_angle`` leaves the control
+        showing what the user just set -- see the base."""
         self._follow_preview()
-        self.angle.sync_label()
-        # The control keeps the value it was just moved to (keep_angle): the
-        # marker's own reading of it comes back rounded, and writing that back
-        # into a slider under the thumb -- or a box under the caret -- is how a
-        # control starts fighting its own input.
         self.refresh_status(keep_angle=True)
 
     def sync_from_board(self):
@@ -394,6 +496,10 @@ class AreaSection(FeedMarkerSection):
         back from dragging a corner in the PCB editor. There is no polling: the
         drag is KiCad's, with KiCad's own undo, and nothing here needs to see it
         happen."""
+        # Nets are made in the schematic and the editor, so the pickers are
+        # re-read on the same beat as the marker: coming back to the page is
+        # when a net created since is wanted (``refresh_nets``).
+        self.refresh_nets()
         self._upgrade_old_markers()
         if self._apply_live():
             self.refresh_status()
@@ -462,16 +568,20 @@ class AreaSection(FeedMarkerSection):
 
         Overrides the feed section's, which reshapes the other marker; both are
         called by the Feed-width slider and by the Advanced pane's layer picker.
-        With no marker placed there is nothing to do — the caller still
-        refreshes the status line, which then names the layer Place will use.
-        Returns False when the sync failed, its reason already on the status
-        line.
+        With no marker placed there is nothing to sync — but the drawn
+        candidate and the advisory checks are still told (``_follow_preview``),
+        because *no marker* is exactly what the user did when they deleted the
+        rectangle in the editor, and the antenna drawn inside it goes with it.
+        The caller still refreshes the status line, which then names the layer
+        Place will use. Returns False when the sync failed, its reason already
+        on the status line.
 
         Shapes are rewritten in place, never removed and re-added: a shape
         KiCad loaded with the board is KiCad's, and unlinking one from a plugin
         is a use-after-free (feed_marker._detach_item)."""
         markers = self._markers()
         if not markers:
+            self._follow_preview()
             return True
         board = pcbnew.GetBoard()
         try:
@@ -515,14 +625,19 @@ class AreaSection(FeedMarkerSection):
             self._show_already_placed(self._markers())
             return
         try:
-            layer_n, layer_id = self._pick_layer(board)
+            layer_n, layer_id = self.pick_layer(board)
             # The editor goes to the marker's layer as the marker itself does,
             # so the user arrives in the editor with it selected.
             self._activate_layer(board, layer_id)
             w_mm, h_mm = self._starter_size()
             x, y = area_marker.place_marker(
-                board, layer_n, w_mm, h_mm, self.page.design.feed_frac, self.tri_w_mm()
-            )
+                board,
+                layer_n,
+                w_mm,
+                h_mm,
+                feed_frac=self.page.design.feed_frac,
+                tri_w_mm=self.tri_w_mm(),
+            )["at"]
         except Exception as exc:
             self._set_status(f"✗ {exc}")
             return
@@ -546,19 +661,6 @@ class AreaSection(FeedMarkerSection):
         rediscovered on the next launch."""
         self.page.scan.reset_params()
         self.page.save_settings()
-
-    def _pick_layer(self, board):
-        """The User layer for a new marker as ``(user_n, layer_id)``: this
-        section's own Area-marker-layer pick, from the Advanced pane. If that
-        layer isn't enabled on this board, fall back to whatever is."""
-        chosen = self.page.host.marker_layer_n()
-        last_exc = None
-        for n in (chosen, 1, 2, 3, 4, 5, 6, 7, 8, 9):
-            try:
-                return n, feed_marker.check_layer(board, n)
-            except Exception as exc:
-                last_exc = exc
-        raise last_exc
 
     # --- decode ---------------------------------------------------------------
     def refresh(self):
@@ -596,7 +698,7 @@ class AreaSection(FeedMarkerSection):
             )
             return
         try:
-            d = area_marker.decode_marker(markers[0])
+            d = area_marker.read(markers[0])
         except ValueError as exc:
             self._set_status(f"✗ {exc}")
             return
@@ -656,7 +758,7 @@ class AreaSection(FeedMarkerSection):
         — the base's reply catches that, and ``refresh_status`` reports it in
         its own words."""
         if d is None:
-            d = area_marker.decode_marker(markers[0])
+            d = area_marker.read(markers[0])
         (x0, y0, _x1, _y1) = d["area"]
         text = (
             f"Area {d['w_mm']:g} × {d['h_mm']:g} mm at ({x0:g}, {y0:g})"
@@ -700,21 +802,13 @@ class AreaSection(FeedMarkerSection):
         ``frac`` (in the marker's derotated frame) with its off-grid
         ``rot_deg``/``pivot``, plus the fixed feed ``gap_mm`` (FEED_GAP_MM).
         Raises with guidance when the marker is missing, duplicated or
-        broken."""
-        markers = self._markers()
-        if not markers:
-            raise RuntimeError(
-                "place the area marker first (section 1) — it marks where "
-                "the antenna may go and where the feed enters"
-            )
-        if len(markers) > 1:
-            raise RuntimeError("multiple area markers on the board; keep exactly one")
-        d = area_marker.decode_marker(markers[0])
-        return {
-            "area": d["area"],
-            "edge": d["edge"],
-            "frac": d["frac"],
-            "rot_deg": d["rot_deg"],
-            "pivot": d["pivot"],
-            "gap_mm": self.gap_mm(),
-        }
+        broken.
+
+        The decode itself is ``design.placement``'s, shared with the command
+        line: the frame a candidate is solved in must be read the same way
+        whichever surface asked for it. The gap is this section's own -- it is
+        a *scan* input, and a placement never reads one."""
+        return dict(
+            placement.area_spec(pcbnew.GetBoard()),
+            gap_mm=self.gap_mm(),
+        )

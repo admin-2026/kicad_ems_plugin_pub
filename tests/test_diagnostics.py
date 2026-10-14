@@ -149,5 +149,59 @@ def test_the_summary_reads_as_a_sentence_loudest_first():
     assert diagnostics.summary({"note": 0, "warning": 0, "error": 0}) == ""
 
 
+
+def test_an_unresolved_gap_is_a_caveat_once_and_its_detail_stays_notes():
+    """MAT-008 stops nothing, but a gap the lattice cannot resolve is a run of
+    some other structure. The solver warns once per run and keeps the
+    per-layer lines as notes (F21); they are read as written, and ``caveats``
+    names the warning once with what it costs, in this side's knob."""
+    log = [
+        "step 1",
+        "Note [MAT-008]: conformal layer 0: cut 20 edges ...",
+        "Note [MAT-008]: conformal layer 1: cut 3 edges ...",
+        "WARNING [MAT-008]: this lattice cannot resolve a clearance the layout "
+        "draws: 23 sheet edge(s) cut on 2 copper layers, worst at ...",
+        "Note [MESH-023]: fine",
+    ]
+    assert [(one.id, one.line) for one in diagnostics.scan(log)] == [("MAT-008", 4)]
+    found = diagnostics.caveats(log)
+    assert [(one[0], one[2]) for one in found] == [("MAT-008", 4)]
+    assert "cell_max_mm" in found[0][1]
+
+def test_a_policy_reads_the_ids_it_expects_as_notes():
+    """A flow that knows the board better than the solver does (a designer's
+    port is modelled with the very strap AUTO_GND-008 reports) reads that
+    warning as a note, so it neither prints as a finding nor counts in the
+    tally."""
+    policy = diagnostics.LogPolicy(expected={"AUTO_GND-008": "the strap is the port"})
+    log = [
+        "WARNING [AUTO_GND-008]: port 1: auto-ground generated a via column",
+        "WARNING [GND-004]: port 1: the feed direction points toward +x",
+    ]
+    assert [one.id for one in diagnostics.scan(log)] == ["AUTO_GND-008", "GND-004"]
+    assert [one.id for one in diagnostics.scan(log, policy=policy)] == ["GND-004"]
+    noted = diagnostics.scan(log, minimum=diagnostics.NOTE, policy=policy)
+    assert diagnostics.counts(noted)[diagnostics.NOTE] == 1
+
+
+def test_an_expected_warning_is_printed_as_the_note_it_is_read_as():
+    """Counted as a note but labelled WARNING, asking for a strap nobody has
+    to add, was two answers in one line. The line itself now says note, and
+    why; the rest of the log is untouched, and saying it twice changes
+    nothing."""
+    policy = diagnostics.LogPolicy(expected={"AUTO_GND-008": "the strap is the port"})
+    line = "WARNING [AUTO_GND-008]: port 1: auto-ground generated a via column\n"
+    shown = policy.shown(line)
+    assert shown == (
+        "Note [AUTO_GND-008]: port 1: auto-ground generated a via column"
+        " -- expected here: the strap is the port\n"
+    )
+    assert policy.shown(shown) == shown
+    other = "WARNING [GND-004]: port 1: the feed direction\n"
+    assert policy.shown(other) == other
+    (one,) = diagnostics.scan([line], minimum=diagnostics.NOTE, policy=policy)
+    assert one.severity == diagnostics.NOTE and one.text.startswith("Note [")
+
+
 if __name__ == "__main__":
     run_module_tests(globals())

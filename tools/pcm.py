@@ -48,7 +48,10 @@ would be refused by the very version this package names as its minimum.
 
 from __future__ import annotations
 
+import hashlib
 import json
+import zipfile
+from datetime import datetime, timezone
 from pathlib import Path
 
 import install
@@ -161,3 +164,150 @@ def stage(stage_dir: Path, *, version: str, platforms: list[str], payload) -> No
 
     text = json.dumps(metadata(version, platforms), indent=2, ensure_ascii=False)
     stage_dir.joinpath(METADATA_NAME).write_text(text + "\n", encoding="utf-8")
+
+
+# --------------------------------------------------------------------------- #
+# The repository: the same package, installed from a URL instead of a file.
+#
+# PCM can also be pointed at a *repository* (Plugin and Content Manager >
+# Manage repositories > + > paste a URL), and then the package is listed in
+# KiCad like any other, updates itself when a new version is published, and
+# nobody downloads a zip by hand. A repository is three static files, which is
+# why the public checkout can be one: there is no server, no API, nothing to
+# run -- KiCad fetches
+#
+#     repository.json   this index: where the other two are, and their hashes
+#     packages.json     the package list -- one package here, the same
+#                       metadata.json the archive carries, plus the download_*
+#                       keys that say where the zip is and what it hashes to
+#     resources.zip     the 64x64 icons, one directory per package identifier
+#
+# They are written beside the package they describe (``dist/``) by the same
+# `make package` that builds it, and reach the public repository the way the
+# package does: tools/publish.py mirrors the assembled tree. That is what fixes
+# the URLs below -- a published dist/ is at a known address on a known branch,
+# so the index can name its own package before either file exists anywhere but
+# here.
+# --------------------------------------------------------------------------- #
+REPOSITORY_NAME = "repository.json"
+PACKAGES_NAME = "packages.json"
+RESOURCES_NAME = "resources.zip"
+
+# Where the three files live once published, and the branch they are read
+# from: tools/publish.py mirrors the assembled tree into the public checkout,
+# so what is ``dist/`` here is ``dist/`` there. raw.githubusercontent.com
+# rather than the github.com/.../raw/... form, which answers with a redirect.
+PUBLISHED_DIR = "dist"
+BRANCH = "main"
+RAW_HOST = "https://raw.githubusercontent.com"
+
+
+def published_url(name: str) -> str:
+    """The address of *name* in the public checkout's published directory."""
+    return f"{RAW_HOST}/{PRODUCT.REPO}/{BRANCH}/{PUBLISHED_DIR}/{name}"
+
+
+def repository_url() -> str:
+    """What the user pastes into PCM's *Manage repositories*."""
+    return published_url(REPOSITORY_NAME)
+
+
+def sha256(path: Path) -> str:
+    digest = hashlib.sha256()
+    with path.open("rb") as handle:
+        for block in iter(lambda: handle.read(1 << 20), b""):
+            digest.update(block)
+    return digest.hexdigest()
+
+
+def stamp(when: float) -> dict:
+    """PCM's two ways of saying the same moment. Both are required of every
+    entry in the index, and it is the package's own build time throughout --
+    so re-publishing an unchanged package rewrites nothing."""
+    moment = datetime.fromtimestamp(when, timezone.utc)
+    return {
+        "update_time_utc": moment.strftime("%Y-%m-%d %H:%M:%S"),
+        "update_timestamp": int(when),
+    }
+
+
+def packages(archive: Path) -> dict:
+    """``packages.json``: this repository's one package, as the version of its
+    metadata that describes a *download*.
+
+    The archive's own ``metadata.json`` is the source -- read back out of the
+    zip rather than built a second time here, so the listing and the thing it
+    lists cannot disagree about what version this is or where it installs. What
+    is added is exactly what only makes sense outside the archive: where it
+    can be fetched, what it hashes to, and how big it is on disk afterwards
+    (``install_size``, which PCM shows before the download).
+    """
+    with zipfile.ZipFile(archive) as opened:
+        meta = json.loads(opened.read(METADATA_NAME))
+        install_size = sum(entry.file_size for entry in opened.infolist())
+
+    package = {key: value for key, value in meta.items() if key != "$schema"}
+    package["versions"] = [
+        {
+            **meta["versions"][0],
+            "download_url": published_url(archive.name),
+            "download_sha256": sha256(archive),
+            "download_size": archive.stat().st_size,
+            "install_size": install_size,
+        }
+    ]
+    return {"$schema": SCHEMA, "packages": [package]}
+
+
+def write_resources(path: Path) -> None:
+    """``resources.zip``: the icon PCM draws beside the listing, under a
+    directory named for the package identifier -- that name is the only thing
+    tying an icon to a package.
+
+    Written with a fixed entry time so the archive is byte-identical for an
+    unchanged icon; the index's own timestamps are where the build time is
+    said, once.
+    """
+    with zipfile.ZipFile(path, "w", zipfile.ZIP_DEFLATED) as archive:
+        entry = zipfile.ZipInfo(
+            f"{PRODUCT.PCM_ID}/{ICON_NAME}", date_time=(1980, 1, 1, 0, 0, 0)
+        )
+        entry.compress_type = zipfile.ZIP_DEFLATED
+        archive.writestr(entry, ICON_SOURCE.read_bytes())
+
+
+def repository(archive: Path, out_dir: Path) -> Path:
+    """Write the three repository files beside *archive* in *out_dir*.
+
+    Returns ``repository.json`` -- the one file whose URL anybody has to know.
+    """
+    when = archive.stat().st_mtime
+    out_dir.mkdir(parents=True, exist_ok=True)
+
+    listing = out_dir / PACKAGES_NAME
+    text = json.dumps(packages(archive), indent=2, ensure_ascii=False)
+    listing.write_text(text + "\n", encoding="utf-8")
+
+    resources = out_dir / RESOURCES_NAME
+    write_resources(resources)
+
+    index = {
+        "$schema": SCHEMA,
+        "name": PRODUCT.NAME,
+        "maintainer": author(),
+        "packages": {
+            "url": published_url(PACKAGES_NAME),
+            "sha256": sha256(listing),
+            **stamp(when),
+        },
+        "resources": {
+            "url": published_url(RESOURCES_NAME),
+            "sha256": sha256(resources),
+            **stamp(when),
+        },
+    }
+    path = out_dir / REPOSITORY_NAME
+    path.write_text(
+        json.dumps(index, indent=2, ensure_ascii=False) + "\n", encoding="utf-8"
+    )
+    return path

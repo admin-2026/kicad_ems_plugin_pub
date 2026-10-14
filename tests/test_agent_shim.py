@@ -189,6 +189,38 @@ def test_the_interpreter_is_never_the_host_binary():
         assert host not in text, "a shortcut that opens KiCad on its own launcher"
 
 
+def test_a_virtualenv_on_path_is_not_kicads_python():
+    """F39: KiCad launched from a terminal with a virtualenv active. Python
+    is embedded, so ``sys.executable`` is CPython's guess off PATH -- the
+    venv's python, which cannot import pcbnew. The one under Python's own
+    home is KiCad's."""
+    with _home(real_interpreter=True) as home:
+        venv = home / "venv"
+        (venv / "bin").mkdir(parents=True)
+        (venv / "pyvenv.cfg").write_text("home = /elsewhere\n")
+        guessed = venv / "bin" / "python3"
+        guessed.write_text("")
+        base = home / "kicad-python"
+        (base / "bin").mkdir(parents=True)
+        real = base / "bin" / "python3"
+        real.write_text("")
+        saved = (
+            sys.executable,
+            sys.base_exec_prefix,
+            getattr(sys, "_base_executable", None),
+        )
+        sys.executable = sys._base_executable = str(guessed)
+        sys.base_exec_prefix = str(base)
+        try:
+            assert hostpy.this_interpreter() == str(real)
+        finally:
+            sys.executable, sys.base_exec_prefix = saved[0], saved[1]
+            if saved[2] is None:
+                del sys._base_executable
+            else:
+                sys._base_executable = saved[2]
+
+
 def test_a_recording_of_the_host_binary_is_ignored_and_replaced():
     """The same file is already on disk on the machine that hit this, written
     by the version that had the bug. It has to repair itself: an entry that is
@@ -274,6 +306,56 @@ def test_a_profile_that_is_not_there_yet_is_made():
         assert not _profile_of(home).exists()
         userpath.add(str(home), shim.STEM)
         assert _profile_of(home).is_file()
+
+
+def test_no_shell_variable_falls_back_to_the_accounts_shell():
+    """KiCad started from a desktop menu may have no $SHELL; a bash user must
+    still get ~/.bashrc, the file a new terminal reads, not ~/.profile."""
+    if os.name == "nt":
+        skip("the POSIX half; Windows keeps PATH in the registry")
+    saved = os.environ.pop("SHELL", None)
+    real = userpath.pwd
+    userpath.pwd = type(
+        "pwd",
+        (),
+        {
+            "getpwuid": staticmethod(
+                lambda uid: type("pw", (), {"pw_shell": "/bin/bash"})()
+            )
+        },
+    )
+    try:
+        with _home() as home:
+            (home / ".bashrc").write_text("")
+            assert pathlib.Path(userpath.profile()) == home / ".bashrc"
+    finally:
+        userpath.pwd = real
+        if saved is not None:
+            os.environ["SHELL"] = saved
+
+
+def test_a_block_in_the_wrong_file_is_moved_not_kept():
+    """An older install that wrote ~/.profile leaves nothing behind there."""
+    if os.name == "nt":
+        skip("the POSIX half; Windows keeps PATH in the registry")
+    saved = os.environ.get("SHELL")
+    os.environ["SHELL"] = "/bin/bash"
+    try:
+        with _home() as home:
+            (home / ".bashrc").write_text("")
+            stale = home / ".profile"
+            block = '# >>> t >>>\nexport PATH="$PATH:/old"\n# <<< t <<<\n'
+            stale.write_text("x=1\n" + block)
+            userpath.add(str(home), "t")
+            assert stale.read_text() == "x=1\n"
+            assert ">>> t >>>" in (home / ".bashrc").read_text()
+            userpath.remove(str(home), "t")
+            assert ">>> t >>>" not in (home / ".bashrc").read_text()
+    finally:
+        if saved is None:
+            os.environ.pop("SHELL", None)
+        else:
+            os.environ["SHELL"] = saved
 
 
 # --------------------------------------------------------------------------- #
@@ -365,6 +447,19 @@ def test_a_ticked_box_shows_the_command_to_type():
         shown = box._status_label.GetLabel()
         assert f"{shim.STEM} versions" in shown, "the check that needs no board"
         assert "new terminal" in shown, "the open shell keeps its own PATH"
+
+
+def test_a_ticked_box_shows_the_docker_command_on_a_line_of_its_own():
+    """Running the command line inside a container is this box's to say, not
+    the Docker box's -- whose tick is about where the plugin's solves run."""
+    with _home():
+        box = _box()
+        assert not box._docker_label.shown and not box._docker_command.shown
+        box.check.click(True)
+        assert box._docker_label.shown and box._docker_command.shown
+        assert box._docker_command.GetLabel().strip() == f"{shim.STEM} docker"
+        assert "/work" not in box._docker_label.GetLabel()
+        assert "docker" not in box._status_label.GetLabel()
 
 
 def test_the_guide_moved_here_and_opens_from_this_box():

@@ -249,7 +249,7 @@ def test_footprint_name_has_no_dots():
 
 def test_footprint_sexpr_layout():
     geo = _solve(frac=0.25, length=12.0, stem=7.0)
-    text = footprints.sexpr(DESIGN, geo, _v(12.0, stem=7.0), 2.45)
+    text = footprints.sexpr(DESIGN, geo, _v(12.0, stem=7.0), 2.45, "F_Cu")
     assert text.count("(") == text.count(")")
     assert '(pad "1" smd custom (at 0 0) (size 1 1)' in text
     assert text.count("gr_poly") == 2
@@ -264,7 +264,7 @@ def test_footprint_sexpr_layout():
 
 def test_footprint_straight_single_poly():
     values = _v(5.0, stem=6.0)
-    text = footprints.sexpr(DESIGN, _solve(length=5.0, stem=6.0), values, 2.45)
+    text = footprints.sexpr(DESIGN, _solve(length=5.0, stem=6.0), values, 2.45, "F_Cu")
     assert text.count("gr_poly") == 1
     assert text.count("(pad ") == 1  # only the feed
 

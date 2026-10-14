@@ -4,10 +4,9 @@ Both marker sections put a drawing of their own on the board and then leave
 the user in the PCB editor with it, so three things have to be visible from the
 plugin window:
 
-* what the button is about to place -- the Feed marker box wears a picture of
-  the marker beside its button (tools/icons/markers.py draws it), because the
-  flow that follows hands the footprint to KiCad's paste tool and asks for a
-  click on the board;
+* what the button is about to place -- the button wears a picture of the
+  marker (tools/icons/markers.py draws it), because the flow that follows hands
+  the footprint to KiCad's paste tool and asks for a click on the board;
 * that a marker is already there -- with one on the board the button stops
   offering to place a second (it never would) and offers to show the one that
   exists, so the user learns it before the press rather than after;
@@ -35,6 +34,7 @@ from bare_package import load, run_module_tests  # noqa: E402
 
 area_section = load("gui.sections.area")
 marker_section = load("emkit.gui.sections.marker")
+markerbutton = load("emkit.gui.markerbutton")
 area_marker = load("markers.area_marker")
 feed_marker = load("emkit.markers.feed_marker")
 registry = load("design.registry")
@@ -127,7 +127,7 @@ def _status(section):
 
 
 # --------------------------------------------------------------------------- #
-# The picture beside the Generate button
+# The picture on the Generate button
 # --------------------------------------------------------------------------- #
 def _marker_box(section_class, page):
     """A marker section built into a body of its own, and the box it filled --
@@ -139,9 +139,9 @@ def _marker_box(section_class, page):
 
 def _button_row(box, button):
     """Where ``button`` sits among a marker box's rows: it is added either on
-    its own (the area marker) or in a row beside the marker picture (the feed
-    marker), so a row that contains it counts as its row. Only a sizer is looked
-    inside -- a stub widget answers every attribute, ``items`` included."""
+    its own (the area marker) or inside a row of its own (the feed marker), so
+    a row that contains it counts as its row. Only a sizer is looked inside --
+    a stub widget answers every attribute, ``items`` included."""
     for i, item in enumerate(box.items):
         row = item.items if isinstance(item, _SIZER) else ()
         if item is button or button in row:
@@ -169,23 +169,46 @@ def test_the_marker_button_comes_after_the_settings_it_places_with():
         assert box.items[row + 1 :] == tail
 
 
-def test_the_feed_box_shows_a_picture_of_the_marker():
+def test_the_generate_button_wears_a_picture_of_the_marker():
+    """The drawing is on the button that places it, not beside it."""
     section = _feed_section()
-    picture = section.build_marker_icon(
-        None, marker_section.ICON_FILE, marker_section.ICON_TIP
-    )
-    assert picture is not None, "the marker drawing is not bundled"
+    button = section.marker_btn
+    assert button.GetBitmap() is not None, "the marker drawing is not bundled"
     # Loaded at the size the section shows it, off the bundled PNG.
-    assert picture.bitmap.image.size == (marker_section.ICON_SIZE,) * 2
-    assert picture.bitmap.image.path.endswith(marker_section.ICON_FILE)
-    # The words for the drawing live in the tooltip, as the scan rows' do.
-    assert "toward the antenna" in picture.tooltip
+    assert button.GetBitmap().image.size == (markerbutton.ICON_SIZE,) * 2
+    assert button.GetBitmap().image.path.endswith(marker_section.ICON_FILE)
+    # The words for the drawing live in the button's tooltip, as the scan rows'
+    # do -- until there is a marker, when it offers to show that instead.
+    assert "toward the antenna" in button.tooltip
+
+
+def test_the_generate_button_is_two_rows_of_text_tall():
+    """The picture on the button stands about two rows of text tall, so the
+    label is written on two lines and the button asks for the size to hold them
+    -- both labels, so a press that swaps them doesn't resize the row -- with
+    air at the ends of the words rather than the text against the border."""
+    section = _feed_section()
+    assert section._BTN_PLACE.count("\n") == 1
+    assert section._BTN_SHOW.count("\n") == 1
+
+    button = section.marker_btn
+    button.best_size = wx.Size(100, 20)  # a label wx fitted tightly
+    button._fit()
+    assert button.GetSize().width == 100 + markerbutton.SIDE_PAD
+    rows = markerbutton.ROWS * wx_stub.CHAR_H
+    assert button.GetSize().height == rows + markerbutton.PAD
+
+    button.best_size = wx.Size(100, 200)  # ... and a picture taller than that
+    button._fit()
+    assert button.GetSize().height == 200  # the rows are a floor, not the size
 
 
 def test_a_missing_drawing_costs_no_button():
-    """An installation short of a PNG still places markers: the loader answers
-    None and the box is laid out without the picture."""
-    assert _feed_section().build_marker_icon(None, "not_bundled.png", "") is None
+    """An installation short of a PNG still places markers: the button is built
+    and laid out as words only, and the loader never lets wx raise."""
+    button = markerbutton.MarkerButton(None, "Place", "not_bundled.png", lambda: None)
+    assert button.GetBitmap() is None
+    assert not button.draw()
 
 
 # --------------------------------------------------------------------------- #
@@ -235,7 +258,7 @@ def test_the_button_offers_to_show_the_marker_already_there():
     why in its tooltip. It goes back the moment the board has none."""
     for section, module, finders in (
         (_feed_section(), feed_marker, {"describe_marker": lambda _fp: FEED_DESCRIBED}),
-        (_area_section(), area_marker, {"decode_marker": lambda _fp: AREA_DECODED}),
+        (_area_section(), area_marker, {"read": lambda _fp: AREA_DECODED}),
     ):
         with _placed(module, _FakeMarker(), **finders):
             section.refresh_status()
@@ -244,7 +267,9 @@ def test_the_button_offers_to_show_the_marker_already_there():
 
         section.refresh_status()  # ... and with the board empty again
         assert section.marker_btn.GetLabel() == section._BTN_PLACE
-        assert not section.marker_btn.tooltip
+        # Back to what the button says for itself: the drawing it wears for the
+        # feed marker, nothing for the area button, which wears none.
+        assert section.marker_btn.tooltip == section._PLACE_TIP
 
 
 def test_generate_takes_the_editor_to_the_feed_marker():
@@ -269,7 +294,7 @@ def test_generate_takes_the_editor_to_the_feed_marker():
 def test_place_takes_the_editor_to_the_area_marker():
     section = _area_section()
     fp = _FakeMarker()
-    with _placed(area_marker, fp, decode_marker=lambda _fp: AREA_DECODED) as seen:
+    with _placed(area_marker, fp, read=lambda _fp: AREA_DECODED) as seen:
         section.on_place()
 
     assert seen == [fp]
@@ -308,7 +333,7 @@ def test_a_marker_that_no_longer_decodes_says_so():
     def broken(fp):
         raise ValueError("area marker segments do not form a rectangle")
 
-    with _placed(area_marker, _FakeMarker(), decode_marker=broken):
+    with _placed(area_marker, _FakeMarker(), read=broken):
         section.on_place()
 
     assert "✗" in _status(section)

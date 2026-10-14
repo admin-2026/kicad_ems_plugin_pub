@@ -102,15 +102,81 @@ def test_ripple_is_not_a_resonance():
     assert 2.4 < measure.resonance(rows, 0.8) < 2.5
 
 
-def test_an_antenna_that_matches_nowhere_still_reports_where_it_came_closest():
+def test_an_antenna_that_matches_nowhere_reports_its_own_dip_as_unmatched():
     """No dip reaches -10 dB, so there is no matched dip to prefer -- and
-    answering "no resonance" would hide the one fact there is. The deepest
-    point is reported, exactly as before this rule existed."""
+    answering "no resonance" would hide the one fact there is. The dip is
+    reported, flagged unmatched, with no bandwidth at it."""
     rows = measure.parse_impedance(
         _dump([2.0, 2.2, 2.4, 2.6, 2.8], [5] * 5, [-40] * 5, [-2, -4, -7, -3, -1])
     )
     assert 2.35 < measure.resonance(rows, 2.44) < 2.5
+    assert measure._resonance_index(rows, 2.44)[1] is False
     assert measure.bandwidth_mhz(rows, 2.44) is None
+
+
+# The reported sweep, in the shape it came in: a patch dipping -4.5 dB at
+# 2.372 GHz, and a deeper -5.8 dB feature of the feed network 1.4 GHz above it
+# near the top of a 0.49-3.92 GHz sweep. Nothing in it reaches -10 dB.
+UNMATCHED = _dump(
+    [0.49, 1.20, 2.10, 2.372, 2.60, 3.20, 3.8185, 3.92],
+    [8, 12, 30, 41, 60, 25, 38, 22],
+    [-120, -70, -25, -8, 18, -35, 5, -40],
+    [-0.4, -0.9, -2.6, -4.5, -2.2, -3.1, -5.8, -4.9],
+)
+
+
+def test_the_unmatched_answer_is_the_targets_dip_not_the_deepest_anywhere():
+    """The reported bug: "Resonance 3.8185 GHz" for a patch resonating at
+    2.37. With nothing matched, the fallback was the sweep's deepest point
+    anywhere -- which was the feed network, 1.4 GHz off target, printed on the
+    Resonance row with no hint it was a fallback, while the patch's own dip
+    appeared nowhere at all."""
+    got = measure.score(UNMATCHED, 2.45)
+    assert 2.3 < got["f_res_ghz"] < 2.45
+    assert got["f_res_matched"] is False
+    assert got["bw_mhz"] is None
+
+
+def test_a_matched_dip_is_still_marked_matched():
+    assert measure.score(TWO_DIPS, 2.47)["f_res_matched"] is True
+    assert measure.score(DUMP, 2.4)["f_res_matched"] is True
+
+
+def test_a_sweep_with_no_dip_in_it_resonates_nowhere():
+    """A monotone slide has no local minimum anywhere: there is no dip to
+    report, and inventing the lowest sample as one would put a frequency on
+    the Resonance row of an antenna that has none."""
+    rows = measure.parse_impedance(
+        _dump([2.0, 2.2, 2.4, 2.6, 2.8], [5] * 5, [0] * 5, [-1, -2, -3, -4, -5])
+    )
+    assert measure._resonance_index(rows, 2.44) == (None, False)
+    assert measure.resonance(rows, 2.44) is None
+    assert measure.bandwidth_mhz(rows, 2.44) is None
+
+
+def test_wander_alone_is_not_reported_as_an_unmatched_resonance():
+    """The unmatched pass must not hand back a tenth-of-a-dB wiggle: below the
+    match depth every ripple is a local minimum, so a dip has to climb back out
+    by DIP_PROMINENCE_DB before it is worth naming."""
+    rows = measure.parse_impedance(
+        _dump(
+            [2.0, 2.2, 2.4, 2.6, 2.8],
+            [5] * 5,
+            [0] * 5,
+            [-0.2, -0.3, -0.2, -0.3, -0.2],
+        )
+    )
+    assert measure._resonance_index(rows, 2.44) == (None, False)
+
+
+def test_a_shallow_dip_that_clears_the_prominence_is_reported():
+    """...and a real one that never reaches -10 dB still is: the 4.5 dB patch
+    dip of the reported sweep is exactly this case."""
+    rows = measure.parse_impedance(
+        _dump([2.0, 2.2, 2.4, 2.6, 2.8], [5] * 5, [0] * 5, [-0.5, -1, -4, -1, -0.5])
+    )
+    i, matched = measure._resonance_index(rows, 2.44)
+    assert rows[i][0] == 2.4 and matched is False
 
 
 def test_the_bandwidth_is_measured_across_the_dip_that_was_reported():
@@ -139,7 +205,14 @@ def test_score_measures_every_field_about_the_same_target():
 
 def test_score_collects_every_result_field():
     got = measure.score(DUMP, 2.4)
-    assert set(got) == {"f_res_ghz", "s11_db", "bw_mhz", "r_ohm", "x_ohm"}
+    assert set(got) == {
+        "f_res_ghz",
+        "f_res_matched",
+        "s11_db",
+        "bw_mhz",
+        "r_ohm",
+        "x_ohm",
+    }
     assert got["s11_db"] == -20.0
     assert (got["r_ohm"], got["x_ohm"]) == (50.0, 0.0)
     assert 2.39 < got["f_res_ghz"] < 2.45

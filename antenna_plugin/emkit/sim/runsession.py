@@ -34,6 +34,7 @@ Typical use (from a worker thread)::
 import os
 
 from . import runcontrol
+from .launch import FULL
 
 # What the solver prints around a set of outputs (RunLoop.cpp / the runners'
 # writeOutputs). The sample banner comes first and only for a mid-run sample;
@@ -43,7 +44,9 @@ _WROTE_MARK = "Wrote outputs to"
 # And what it prints once the grid dump is on disk ("Wrote <path>.js",
 # PcbGridView.cpp). Matched by shape rather than by name so this stays free of
 # the product's dump stems -- the outputs line above is the only other "Wrote"
-# the runners print, and it does not end in .js.
+# the runners print, and it does not end in .js. A cell scan's
+# "Wrote <stem>_cellscan.js" has the same shape; sim.runner does not listen
+# for a grid on a scan.
 _GRID_MARK = "Wrote "
 
 
@@ -73,7 +76,7 @@ class RunSession:
         self._pending_sample = False
 
     # --- driving ------------------------------------------------------------
-    def run(self, exe, yaml_path, grid_only=False):
+    def run(self, exe, yaml_path, mode=FULL, cell_range=None):
         """Run the solver to completion, streaming its output through this
         session. Returns False without launching anything when the session has
         already been stopped or killed -- which is how a request that landed
@@ -97,10 +100,11 @@ class RunSession:
         run_exe(
             exe,
             yaml_path,
-            grid_only=grid_only,
+            mode,
             on_line=self._line,
             on_proc=self.attach,
             control=self._control,
+            cell_range=cell_range,
         )
         return True
 

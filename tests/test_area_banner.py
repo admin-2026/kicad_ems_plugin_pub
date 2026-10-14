@@ -48,6 +48,9 @@ class _Page:
     def log(self, text):
         self.logged.append(text)
 
+    def contribute(self, params):
+        pass  # a page with no run parameters of its own
+
     def relayout_footer(self):
         pass
 
@@ -76,7 +79,7 @@ def _machine(rows=(), board=()):
         pcbnew.GetBoard,
     )
     banner._probed = None
-    simulate.container_problems = lambda: list(rows)
+    simulate.container_problems = lambda project=None: list(rows)
     simulate.preflight = lambda _board, _params=None: list(board)
     banner.run_async = lambda work: work()
     pcbnew.GetBoard = lambda: object()

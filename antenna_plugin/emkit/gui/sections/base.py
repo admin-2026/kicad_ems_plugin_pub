@@ -23,7 +23,7 @@ Subclass contract:
     alike.
 
 ``step`` is the section's place in a *guided* flow: the designer pages number
-their sections 1..7 down the page (pages.wizard), and the simulate view builds
+their sections 1, 2, 3, ... down the page (pages.wizard), and the simulate view builds
 several of the same sections with no number at all. The page owns that ordering,
 never the section -- the same box is step 3 on one page and unnumbered on
 another.

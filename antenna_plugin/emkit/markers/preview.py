@@ -13,7 +13,7 @@ always all on one: a design that radiates against a ground plane sketches that
 plane too, on the layer the wizard was told carries it. One footprint holds the
 lot, so the whole sketch is one thing to click, to redraw and to clear.
 
-It is its **own** board_only footprint (``AntennaPreview``), separate from the
+It is its **own** board_only footprint (:data:`PREVIEW_NAME`), separate from the
 area marker it is solved against (area_marker.py). Two drawings the user reads
 as two things are two things on the board: click the preview to select the
 preview, press Del on it to lose the sketch and keep the area, press Del on the
@@ -36,10 +36,17 @@ the footprint is squared to 0 degrees and anchored at the middle of what it
 carries (_anchor) and every shape is written where it lands.
 """
 
+from ... import product
 from . import feed_marker
 
-# Footprint id (LIB_ID item name) the wizard generates and looks for.
-PREVIEW_NAME = "AntennaPreview"
+# Footprint id (LIB_ID item name) the wizard generates and looks for -- this
+# flow's own (``product.MARKER_PREFIX``), so two products previewing on one
+# board draw, find and clear their own sketch and not each other's: the name is
+# how a preview is identified, there being nothing else on the board to tell
+# two of them apart. A *second* sketch inside one flow (a designer drawing
+# something that is not the main one) passes its own ``name`` to every function
+# here, spelled with the same prefix.
+PREVIEW_NAME = f"{product.MARKER_PREFIX}Preview"
 _REFERENCE = "PREVIEW"
 
 
@@ -60,18 +67,18 @@ def _center_mm(rects):
 # --------------------------------------------------------------------------- #
 # Board-facing (pcbnew imported lazily downstream)
 # --------------------------------------------------------------------------- #
-def preview_footprints(board):
-    """Every placed antenna-preview footprint, in board order. More than one
-    means the user duplicated it: the wizard redraws the first and ``clear``
-    takes them all off."""
-    return feed_marker.footprints_named(board, PREVIEW_NAME)
+def preview_footprints(board, name=PREVIEW_NAME):
+    """Every placed preview footprint of that name, in board order. More than
+    one means the user duplicated it: the wizard redraws the first and
+    ``clear`` takes them all off."""
+    return feed_marker.footprints_named(board, name)
 
 
-def exists(board):
+def exists(board, name=PREVIEW_NAME):
     """Whether the board carries a preview at all -- what tells the wizard,
     reopened on a board somebody previewed a candidate on yesterday, that a
     redraw is wanted (ScanSection.refresh_preview)."""
-    return bool(preview_footprints(board))
+    return bool(preview_footprints(board, name))
 
 
 def items(fp):
@@ -82,13 +89,11 @@ def items(fp):
     return feed_marker._filled_poly_items(fp)
 
 
-def _new_footprint(board):
+def _new_footprint(board, name):
     """A fresh, empty preview footprint, added to the board at its origin.
     Anchored and filled by ``draw`` -- there is nothing to anchor it to until
     the shapes are known."""
-    fp = feed_marker._build_footprint(
-        board, PREVIEW_NAME, _REFERENCE, None, (), 0.0, ()
-    )
+    fp = feed_marker._build_footprint(board, name, _REFERENCE, None, (), 0.0, ())
     board.Add(fp)
     return fp
 
@@ -114,8 +119,8 @@ def _anchor(fp, rects):
         fp.SetPosition(vec2(pcbnew.FromMM(center[0]), pcbnew.FromMM(center[1])))
 
 
-def draw(board, layers):
-    """Draw (or redraw) the wizard's antenna preview on ``board``: ``layers``
+def draw(board, layers, name=PREVIEW_NAME):
+    """Draw (or redraw) the wizard's preview on ``board``: ``layers``
     is a sequence of ``(layer_id, polys_mm)`` groups -- board-frame KiCad mm
     corner lists (design.geometry.Geometry.preview_polys) drawn as solid filled
     polygons on that layer, so the preview reads as the copper the footprint
@@ -152,10 +157,10 @@ def draw(board, layers):
         if len(corners) >= 3
     ]
     if not rects:
-        clear(board)
+        clear(board, name)
         return None
-    fps = preview_footprints(board)
-    fp = fps[0] if fps else _new_footprint(board)
+    fps = preview_footprints(board, name)
+    fp = fps[0] if fps else _new_footprint(board, name)
     _anchor(fp, [corners for _, corners in rects])
     drawn = items(fp)
     for poly, (layer_id, corners) in zip(drawn, rects):
@@ -167,8 +172,41 @@ def draw(board, layers):
     return fp
 
 
-def clear(board):
-    """Take the drawn antenna preview off the board for good; returns how many
+def draw_on_nets(board, layers, nets, name=PREVIEW_NAME):
+    """``draw``, and the drawn copper put on the nets the form picked for the
+    layers it went on (``nets`` is ``{layer suffix: net name}``, the flow's own
+    Net pickers). Returns the preview footprint, or None when there was nothing
+    to draw.
+
+    Both designers sketch this way, and for the same reason: a filled copper
+    ``PCB_SHAPE`` is a connected item in KiCad 7 and later, so a sketch can be
+    drawn on the net it is being sketched *onto* -- which shows its ratsnest to
+    the pour it is meant to reach instead of reading to DRC as a nameless
+    island of copper in the middle of the board.
+
+    The assignment runs even when nothing is picked, and that is the part worth
+    having in one place: the shapes are **reused** across redraws (see
+    ``draw``), so a sketch that has just moved off the copper and onto the
+    marker's User layer would otherwise keep the net it had over there."""
+    from ..kicad import nets as netpicks
+
+    fp = draw(board, layers, name=name)
+    if fp is not None:
+        netpicks.assign(board, items(fp), nets or {})
+    return fp
+
+
+def drop(board, fp):
+    """Take one drawn preview footprint off the board -- ``clear`` for a single
+    one, for a flow that draws several under one name and finds that one of
+    them has been superseded (the coupler designer sketches an arrow per port,
+    and a port the board has since gained a real marker for no longer wants
+    one). Unlinked but never freed, for the reason ``clear`` spells out."""
+    feed_marker._detach_footprint(board, fp)
+
+
+def clear(board, name=PREVIEW_NAME):
+    """Take the drawn preview off the board for good; returns how many
     preview footprints went (0 = there was none). The scan calls this before
     plotting gerbers -- a preview on the feed layer is real copper and would
     otherwise be spliced under every candidate -- and the footprint step once
@@ -183,7 +221,7 @@ def clear(board):
     Nothing else clears a preview, so a caller that is about to draw another
     one should call ``draw`` directly, which reuses these shapes rather than
     orphaning them."""
-    fps = preview_footprints(board)
+    fps = preview_footprints(board, name)
     for fp in fps:
         feed_marker._detach_footprint(board, fp)
     return len(fps)

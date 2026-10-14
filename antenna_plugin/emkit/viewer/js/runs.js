@@ -42,15 +42,6 @@ function header(page) {
 // handled in select() below, so arrowing through runs repaints the panel
 // *underneath* whatever plot is being read.
 
-// The nearest scrolling ancestor (on both pages: the side panel).
-function scrollBox(el) {
-  for (let n = el.parentElement; n; n = n.parentElement) {
-    const o = getComputedStyle(n).overflowY;
-    if (o === 'auto' || o === 'scroll') return n;
-  }
-  return document.scrollingElement || document.documentElement;
-}
-
 // Nudge `box` just enough to show `row` -- but only if the row is already
 // partly on screen (a long list being stepped through). A row scrolled fully
 // out of view means the reader is looking at something else further down, and
@@ -113,7 +104,7 @@ function runList(runs, onChange) {
     if (!first) rows[sel].classList.remove('sel');
     sel = i;
     rows[sel].classList.add('sel');
-    const box = scrollBox(host);
+    const box = vizScrollBox(host);
     const keep = box.scrollTop, tall = block.offsetHeight;
     detail.innerHTML = detailTable(runs[sel].meta);
     onChange(i);

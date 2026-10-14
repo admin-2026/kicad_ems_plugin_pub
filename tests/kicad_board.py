@@ -30,7 +30,7 @@ checkout one (``tests/``), and neither number is worth spelling twice.
 import pathlib
 import shutil
 
-from bare_package import skip
+from bare_package import load, skip
 
 
 def _boards():
@@ -97,3 +97,38 @@ def fixture(name, into=None):
     if loaded is None:
         skip(f"pcbnew could not load {path}")
     return loaded
+
+
+def runnable(preferred, into=None):
+    """A fixture board this flow can actually *start* a run on, loaded.
+
+    The boards are one per topology, and which of them a run can be made of is
+    the product's answer rather than this file's: an antenna board carries the
+    one feed marker its flow drives, a two-port board two, and each flow
+    refuses the other's (``simulate.port_problems``, the product's own words).
+    So a test that needs a start to succeed asks for its usual board and gets
+    whichever one this flow's ports can be read off -- no flow named here, and
+    no second fixture list to keep in step with ``boards/``.
+
+    Blockers only: a marker can also be *warned* about (aimed off-grid, or off
+    the marked area's feed edge), and a run starts over a warning. A fixture
+    skipped for one would be a board this flow can run on going untested.
+    """
+    port_problems = load("emkit.sim.simulate").port_problems
+    names = [preferred] + [p.stem for p in sorted(BOARDS.glob("*.kicad_pcb"))]
+    for name in dict.fromkeys(names):  # the preferred one first, once
+        if not [p for p in port_problems(fixture(name)) if p.severity == "block"]:
+            return fixture(name, into=into)
+    skip(f"no board in {BOARDS} carries the ports this flow drives")
+
+
+def unstacked(name, into):
+    """A writable copy of fixture ``name`` with its ``(stackup ...)`` block
+    cut out -- a board Board Setup was never opened on -- as a path."""
+    path = fixture(name, into=into).GetFileName()
+    stackup = load("emkit.kicad.stackup")
+    text = pathlib.Path(path).read_text(encoding="utf-8")
+    pathlib.Path(path).write_text(
+        text.replace(stackup._stackup_block(text), "", 1), encoding="utf-8"
+    )
+    return path

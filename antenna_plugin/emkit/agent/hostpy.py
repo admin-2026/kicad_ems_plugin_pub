@@ -112,9 +112,23 @@ def this_interpreter():
         under_beside,
     ):
         usable = _usable(candidate)
-        if usable:
+        if usable and not _in_a_virtualenv(usable):
             return usable
     return None
+
+
+def _in_a_virtualenv(candidate):
+    """Is ``candidate`` a virtualenv's python (a ``pyvenv.cfg`` one folder
+    above it)?
+
+    Inside KiCad, Python is embedded and ``sys.executable`` is a guess
+    CPython makes off ``PATH``: launched from a terminal with a virtualenv
+    active, it named the venv's python, which cannot import KiCad's pcbnew --
+    and the command line, re-executing into what was recorded, stopped
+    working for every board verb (F39). KiCad's own interpreter is never a
+    venv's."""
+    root = os.path.dirname(os.path.dirname(os.path.abspath(candidate)))
+    return os.path.isfile(os.path.join(root, "pyvenv.cfg"))
 
 
 def _usable(candidate):

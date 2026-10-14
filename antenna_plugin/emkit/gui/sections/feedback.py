@@ -26,8 +26,7 @@ class FeedbackSection(Section):
     _NOTE = (
         "Feedback is welcome. Open an issue to report a bug or ask for a "
         "feature — quote the versions listed below, they are the first thing "
-        "a report is asked for — or come to the Discord chat above for "
-        "anything that isn't one."
+        "a report is asked for."
     )
     _LINK = "Report a bug or request a feature"
 

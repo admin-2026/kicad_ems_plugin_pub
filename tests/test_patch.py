@@ -339,7 +339,7 @@ def test_an_area_that_holds_no_patch_at_all_raises_from_capacity_too():
 def test_the_footprint_is_one_pad_carrying_four_pieces_of_copper():
     geo = _solve()
     assert DESIGN.footprint_pads(geo) == (("1", geo.feed),)
-    text = footprints.sexpr(DESIGN, geo, _v(), 2.45)
+    text = footprints.sexpr(DESIGN, geo, _v(), 2.45, "F_Cu")
     assert text.count("gr_poly") == 4  # line + body + two shoulders
     # The whole feed line is on the footprint, so what is placed is what was
     # simulated: the pad sits at the port and the copper runs from there.

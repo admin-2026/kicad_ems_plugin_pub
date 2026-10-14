@@ -2,10 +2,12 @@
 
 Every flow runs the same way -- read the stackup, plot the gerbers, write the
 config, mesh, solve, archive what the solver wrote -- so all of that is here,
-and what differs is three methods a plugin fills in: what the run is scored
-against (``start_target``), how the board's markers become the config's ports
-(``apply_ports``), and what to do with a report once it is archived
-(``score_report``).
+and so are the three answers that used to be each flow's: what the run is
+scored against (``start_target``: ``runjob.form_target`` over the page's form),
+how the board's markers become the config's ports (``apply_ports``) and what to
+do with a report once it is archived (``score_report``). The flow's own half of
+each is ``runjob`` -- the same functions a run started from a shell calls --
+so the two frontends cannot answer differently and neither flow repeats them.
 
 RunSection owns what starts and ends a run: the knobs of the pass itself
 (sections.passknobs -- the simulation time and Auto ground/source, built here
@@ -32,8 +34,8 @@ phases, and only the second one has results:
     pass or by closing the window.)
 
 Generate grid runs the first phase alone: the same preparation and config as a
-full run, ending once the grid preview is written (``_start_run(grid_only)``,
-which both buttons share, and the ``grid_only`` arm of ``_worker``). It is the
+full run, ending once the grid preview is written (``_start_run(mode)``,
+which every button shares, with ``launch.GRID``). It is the
 cheap way to check the mesh a board produces before paying for a solve.
 
 Either way the solver announces every set of outputs it writes on stdout, and
@@ -63,16 +65,18 @@ Snapshot report are posted from the main thread to the live solver process
 through the run session (sim.runsession / sim.runcontrol).
 """
 
-import time
+import os
 from pathlib import Path
 
 import pcbnew
 import wx
 
+from ...cellsize import scan as cellscan
 from ...kicad.version import get_kicad_version
-from ...sim import launch
+from ...sim import diagnostics, jobs, launch
 from ...sim.runner import MESH as _MESH
 from ...sim.runner import SOLVE as _SOLVE
+from .. import viewers
 from ..board import board_info
 from ..theme import HAIR, PAD
 from ..widgets import enable, set_tip
@@ -90,11 +94,19 @@ def collect_run_params(page, run_dir):
 
     A page that starts a run answers four things: ``feed_layer_name``,
     ``form``, ``advanced`` and ``pass_knobs``. That is the whole contract, and
-    it is why a sweep can reuse this without being a run."""
+    it is why a sweep can reuse this without being a run.
+
+    A page with a knob of its own contributes it last, through ``contribute``
+    (``BookPage.contribute`` is a no-op, so most pages have nothing to say).
+    That is what carries a flow's own parameters -- the S-parameter flow's port
+    count and its S-matrix -- without this function learning any flow's names,
+    and last so that a page can override a shared answer rather than only add
+    to it."""
     params = {"outdir": run_dir, "feed_layer": page.feed_layer_name()}
     page.form.contribute(params)
     page.advanced.contribute(params)
     page.pass_knobs.contribute(params)
+    page.contribute(params)
     return params
 
 
@@ -104,6 +116,13 @@ def collect_run_params(page, run_dir):
 _MESH_STATUS = "Meshing the grid…"
 _SOLVE_STATUS = "Running the FDTD solve…"
 _STATUS = {_MESH: _MESH_STATUS, _SOLVE: _SOLVE_STATUS}
+
+# The log's first word on a run that is not a full one.
+_MODE_NOTE = {
+    launch.GRID: "Grid only — the FDTD solve will not run.",
+    launch.CELLS: "Cell-size scan — the board is planned at a range of cells; "
+    "nothing is meshed or solved.",
+}
 
 
 class RunSection(SolverSection):
@@ -119,8 +138,10 @@ class RunSection(SolverSection):
         self._stopping = False  # a cooperative stop is being served
         self._sampling = False  # a snapshot report was asked for and is
         # still being written
-        self._grid_only = False  # this run stops after the meshing pass
+        self._mode = launch.FULL  # or GRID / CELLS: what this run does
         self._run_info = None  # what the last report covers (runinfo)
+        self._form = None  # the form this run was started from (take_form)
+        self._run_dir = None  # where it runs (the board's simulation folder)
         self._target = None  # the design target this run was started for
         # (read off the form on the main thread at Run, scored on the worker)
         self._build(body)
@@ -129,9 +150,11 @@ class RunSection(SolverSection):
     def busy_label(self):
         """How a designer's scan names this section's pass when it warns about
         starting a second one (SolverSection.confirm_concurrent). Only read
-        while this one is in flight, so ``_grid_only`` is this run's."""
-        if self._grid_only:
+        while this one is in flight, so ``_mode`` is this run's."""
+        if self._mode == launch.GRID:
             return "the grid pass on the Simulate page"
+        if self._mode == launch.CELLS:
+            return "the cell-size scan on the Simulate page"
         return "the simulation run"
 
     # --- construction ---------------------------------------------------------
@@ -227,6 +250,14 @@ class RunSection(SolverSection):
                 "Mesh the board and show the grid preview, without solving it"
             ),
         )
+        # ...and the Cell size slider's Scan button, the third way to start one.
+        self.page.cell_size.set_scan_enabled(
+            not self._running and not self._blocked,
+            self._start_tip(
+                "Plan the board at a range of cell sizes — what each costs and "
+                "how it draws the copper — without meshing or solving"
+            ),
+        )
         if not self._running:
             self.run_btn.SetLabel("Run simulation")
             enable(self.run_btn, not self._blocked)
@@ -262,7 +293,7 @@ class RunSection(SolverSection):
         """The shared start-only tooltip (SolverSection), plus this view's own
         gate: a pre-flight blocker keeps a run from starting at all."""
         if self._blocked and not self._running:
-            return "Blocked — fix the issues listed at the top of the window"
+            return "Blocked — fix the issues listed in the strip below the form"
         return super()._start_tip(ready)
 
     # --- status helpers -------------------------------------------------------
@@ -292,7 +323,7 @@ class RunSection(SolverSection):
         if self._running:
             self._stop_run()
             return
-        self._start_run(grid_only=False)
+        self._start_run(launch.FULL)
 
     def on_grid_only(self, event=None):
         """Generate grid button: the meshing pass on its own. Everything up to
@@ -300,12 +331,29 @@ class RunSection(SolverSection):
         config -- so the grid previews exactly the mesh the solve would use;
         the run just ends once the grid is written. Disabled while a run is in
         flight (_sync_run_buttons), so it never races one."""
-        self._start_run(grid_only=True)
+        self._start_run(launch.GRID)
 
-    def _start_run(self, grid_only):
+    def start_cell_scan(self):
+        """The Cell size slider's Scan button (cellslider.CellSlider): the
+        third mode of a run. Everything up to the solver is a full run's, the
+        config planned with cell_mm left to the rule (cellsize.scan.planned)
+        so the automatic cell is always a row; the solver then plans the board
+        at a range of cells and solves nothing."""
+        self._start_run(launch.CELLS)
+
+    def sim_dir(self):
+        """The open board's simulation folder, or None with no board -- where
+        the Cell size slider finds the board's last scan and grid."""
+        from ...sim import simulate
+
+        board = pcbnew.GetBoard()
+        return None if board is None else str(simulate.output_dir(board))
+
+    def _start_run(self, mode):
         """Prepare and launch a run: pre-flight, board stackup, gerbers and the
         run config on the main thread (pcbnew objects aren't thread-safe), then
-        the solver on a worker. ``grid_only`` stops it after the mesh."""
+        the solver on a worker, doing ``mode`` (sim.launch: a full run, the
+        mesh alone, or the cell-size scan)."""
         from ...sim import simulate
 
         # A scan may already be running in a designer. That is allowed, but it
@@ -323,16 +371,11 @@ class RunSection(SolverSection):
         self._cancelled = False
         self._stopping = False
         self._sampling = False
-        self._grid_only = grid_only
+        self._mode = mode
         self._phase = _MESH
         self._run_info = None
-        # What every report of this run is scored against, taken now: the
-        # archiving happens on the worker thread, where reading a wx control is
-        # not allowed, and a form edited mid-run must not change what the run
-        # in flight was asked to achieve.
-        self._target = self.start_target()
+        self.take_form()
         self._sync_run_buttons()
-        self.page.log_ctrl.Clear()
         self.page.save_settings()  # capture the form even if the run fails
         self._show_board()
 
@@ -344,13 +387,24 @@ class RunSection(SolverSection):
             # The board's KiCad version is read here, where pcbnew is allowed.
             kicad_version = get_kicad_version()
             run_dir = simulate.output_dir(board)
+            # ...and which project this run belongs to, for the same reason:
+            # the container the solve runs in is this project's own where it
+            # keeps a Dockerfile (sim.container.recipe), and asking the board
+            # for its folder is a pcbnew call like the two above it.
+            project = str(simulate.project_dir(board))
             self._step(f"Simulation folder: {run_dir}")
-            if grid_only:
-                self.log("Grid only — the FDTD solve will not run.")
+            if mode != launch.FULL:
+                self.log(_MODE_NOTE[mode])
 
             # Pre-flight: the same blockers the banner shows, re-checked at
             # the moment of Run (the stackup may have changed since the
             # banner last refreshed, with the Run button still enabled).
+            # Asking for a run is also what un-holds the rows the banner keeps
+            # back until it is asked for (banner.HELD_UNTIL_ASKED: the port
+            # markers, which are placed from this window), so this refresh is
+            # the first one that can report them -- and it reports them as the
+            # reason the run did not start.
+            self.page.banner.asked_to_run()
             problems = self.page.banner.refresh()
             blocker = next((p for p in problems if p.severity == "block"), None)
             if blocker is not None:
@@ -373,14 +427,19 @@ class RunSection(SolverSection):
             )
 
             self._step("Plotting gerbers from the board…")
-            gerbers = simulate.plot_gerbers(board, run_dir / "gerbers")
+            gerbers = simulate.plot_gerbers(board, simulate.gerber_dir(run_dir))
             self.log(f"  {len(gerbers['copper'])} metal layer(s) + drills")
 
             params = self.run_params(str(run_dir))
+            if mode == launch.CELLS:
+                params = cellscan.planned(params)
             self.apply_ports(board, params)
 
             self._step("Writing simulation config…")
-            simulate.write_config(gerbers, stack, params, str(run_dir / "pcb.yaml"))
+            for note in simulate.write_config(
+                gerbers, stack, params, str(simulate.config_path(run_dir))
+            ):
+                self.log(f"  {note}")
         except Exception as exc:
             self._finish(False, str(exc))
             return
@@ -389,13 +448,19 @@ class RunSection(SolverSection):
         # final one and any mid-run snapshot -- land in the same per-run folder
         # (results/<stamp>/); the binary itself only ever overwrites the same
         # pcb_grid.js / pcb_data.js dumps in run_dir.
-        stamp = time.strftime("%Y%m%d-%H%M%S")
+        #
+        # Minted through sim.jobs rather than off the clock here, because a run
+        # started from a command line *works* in that folder rather than
+        # archiving into it (docs/parallel-runs.md): the two started in the
+        # same second would otherwise be one folder holding both.
+        stamp = jobs.new_id(str(run_dir))
+        self._run_dir = run_dir
         self._begin_session(
             on_outputs=lambda sample: self._on_outputs(run_dir, stamp, sample)
         )
-        self._start_worker(kicad_version, run_dir, stamp, grid_only)
+        self._start_worker(kicad_version, run_dir, stamp, mode, project)
 
-    def _worker(self, kicad_version, run_dir, stamp, grid_only):
+    def _worker(self, kicad_version, run_dir, stamp, mode, project=None):
         """The daemon thread: mesh, then solve. The *sequence* is sim.runner's
         -- the same one a detached command-line worker drives -- and what is
         left here is this view of it, marshalled onto the main thread.
@@ -408,17 +473,15 @@ class RunSection(SolverSection):
 
         try:
             wx.CallAfter(self._step, "Starting the solver…")
-            launcher = launch.prepare(kicad_version=kicad_version)
+            launcher = launch.prepare(kicad_version=kicad_version, project=project)
             runner.solve(
                 self._session,
                 launcher,
                 run_dir,
                 stamp,
-                grid_only=grid_only,
+                mode=mode,
                 on_phase=lambda phase: wx.CallAfter(self._enter_phase, phase),
-                on_grid=lambda path: wx.CallAfter(
-                    self.page.results.present, path, "Grid preview"
-                ),
+                on_grid=lambda path: wx.CallAfter(self._grid_written, path),
                 cancelled=lambda: self._cancelled,
             )
             wx.CallAfter(self._finish, True, None)
@@ -427,6 +490,14 @@ class RunSection(SolverSection):
             # code. A cooperative stop exits cleanly and lands above instead.
             msg = "run cancelled" if self._cancelled else str(exc)
             wx.CallAfter(self._finish, False, msg)
+
+    def _grid_written(self, path):
+        """Main thread: the run archived its grid. Show it, and tell the Cell
+        size slider which cell the lattice was built at."""
+        if not self.page:
+            return
+        self.page.results.present(path, "Grid preview")
+        self.page.cell_size.on_grid(path)
 
     def _enter_phase(self, phase):
         """Main thread: the run moved on to its meshing / solve phase. Only the
@@ -521,7 +592,17 @@ class RunSection(SolverSection):
                 "See the run log below for what went wrong."
             )
             return
-        if self._grid_only:
+        if self._mode == launch.CELLS:
+            from ...sim import simulate
+
+            cells = self.page.cell_size
+            cells.on_scan(
+                os.path.join(str(self._run_dir), simulate.CELLSCAN_DUMP),
+                self._form,
+            )
+            self._set_status(f"Cell scan ready — {cells.scan_summary()}.")
+            return
+        if self._mode == launch.GRID:
             # A grid-only run has no report to describe -- say what it did
             # rather than let "Ready." imply a solve happened.
             self._set_status("Grid ready — the FDTD solve was not run.")
@@ -534,27 +615,67 @@ class RunSection(SolverSection):
         head = "Stopped early." if early else "Ready."
         self._set_status(f"{head} {info.summary()}" if info else head)
 
-    # --- what a flow fills in -------------------------------------------------
-    def start_target(self):
-        """What this run is asked to achieve, read off the form at Run and
-        carried to the worker that scores the reports. None for a flow with
-        nothing to score against."""
-        return None
+    # --- the flow's answers, through runjob -----------------------------------
+    def take_form(self):
+        """Read the page's form for the run starting now: empty the log and
+        read what follows the way the command line reads the same run
+        (``diagnostics.policy_for``), then take what the run is scored
+        against.
+
+        Both off one reading, now: the archiving happens on the worker thread,
+        where reading a wx control is not allowed, and a form edited mid-run
+        must not change what the run in flight was asked to achieve. The log
+        is emptied first, so a target the form cannot resolve is said in it
+        rather than wiped."""
+        form = self._form = self.page.settings_snapshot()
+        self.page.log_ctrl.Clear(diagnostics.policy_for(form))
+        self._target = self.start_target(form)
+
+    def start_target(self, form):
+        """What a run of ``form`` is asked to achieve -- read on the main
+        thread at Run, because the scoring happens on the worker and a form
+        edited mid-run must not change what the run in flight was asked for.
+        The flow's reading of the page's form (``runjob.form_target``, the same
+        call a
+        run started from a shell makes on the settings file): an antenna's
+        application, a designed part's topology, or None for a board that is
+        its own answer. A form that names a target it cannot resolve is said
+        in the log and scored against nothing."""
+        from .... import runjob
+
+        try:
+            return runjob.form_target(form)
+        except ValueError as exc:
+            self.log(f"  not scored: {exc}")
+            return None
 
     def apply_ports(self, board, params):
-        """Resolve the board's port markers into the run config's ports.
+        """The board's port markers as the run config's ports
+        (``runjob.apply_ports``: one feed marker for an antenna, one per port
+        for an S-parameter run, turned onto the grid where the user rotated
+        them), with what it found written to the run log."""
+        from .... import runjob
 
-        The flow's own: one feed marker for an antenna, one per port for an
-        S-parameter run. A marker the user rotated off a grid axis may also set
-        ``rotation_deg`` here, so the driven trace is axis-aligned in the
-        simulation.
-        """
-        raise NotImplementedError
+        runjob.apply_ports(board, params, note=lambda text: self.log(f"  {text}"))
 
     def score_report(self, dump_path):
-        """A report has just been archived (worker thread). A flow that can
-        judge one leaves its verdicts beside it here; the default is that a run
-        is its own answer."""
+        """A report has just been archived (worker thread): score it against
+        the target this run was started for and leave the verdicts beside it,
+        so the report page says how it measured up (``runjob.score``). A
+        snapshot is scored like any other report, and a run with no target is
+        its own answer. Never fatal -- a run nobody can score still has a
+        report to read."""
+        if self._target is None:
+            return
+        from .... import runjob
+
+        try:
+            payload = runjob.score(dump_path, self._target)
+        except (OSError, RuntimeError) as exc:
+            self.log(f"  could not score the report: {exc}")
+            return
+        if payload:
+            self.log(f"  against {payload['target']}: {payload['overall']}")
 
     def run_params(self, run_dir):
         """The run config params (module-level collect_run_params, shared with
@@ -579,6 +700,17 @@ class RunSection(SolverSection):
             self.log(f"could not archive the report: {exc}")
             return
         wx.CallAfter(self.page.results.present, path, "Simulation report")
+        # The wave animation, when the run recorded one, in a window of its own
+        # beside the report -- the first of them where several solves were
+        # recorded; the Results box's Show animation offers the rest.
+        waves = simulate.wave_dumps(Path(path).parent)
+        if waves:
+            wx.CallAfter(
+                self.page.results.present,
+                str(waves[0]),
+                "Wave animation",
+                viewers.WAVE,
+            )
         self._run_info = self._log_run_info(path)
         self.score_report(path)
         if sample:

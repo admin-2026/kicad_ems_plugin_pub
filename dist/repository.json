@@ -1,0 +1,22 @@
+{
+  "$schema": "https://go.kicad.org/pcm/schemas/v1",
+  "name": "Antenna Designer",
+  "maintainer": {
+    "name": "admin-2026",
+    "contact": {
+      "web": "https://github.com/admin-2026/kicad_ems_plugin_pub"
+    }
+  },
+  "packages": {
+    "url": "https://raw.githubusercontent.com/admin-2026/kicad_ems_plugin_pub/main/dist/packages.json",
+    "sha256": "485a761010afbb1b5f279deba68cf377e805c87eb135ba47c821aeeff312a391",
+    "update_time_utc": "2026-10-14 03:29:42",
+    "update_timestamp": 1791948582
+  },
+  "resources": {
+    "url": "https://raw.githubusercontent.com/admin-2026/kicad_ems_plugin_pub/main/dist/resources.zip",
+    "sha256": "e2e9eeb33afdb2d95a6eafc062b076fee7e8f817839f20cee1b7bebd1a58638d",
+    "update_time_utc": "2026-10-14 03:29:42",
+    "update_timestamp": 1791948582
+  }
+}

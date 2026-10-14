@@ -2,12 +2,12 @@
 
 Everything the plugin renders as HTML -- a run's grid preview and report, the
 scan's combined views, a pre-flight guide -- opens in an embedded WebView dialog
-(viewer.ResultDialog) inside KiCad, never the OS browser. There are only ever a
-handful of such windows, one per *slot*: a slot is a named window that pages of
-one kind take turns in, so re-showing that kind reuses its window instead of
-piling up dialogs, while kinds that belong side by side (a scan's report and its
-grid views) keep their own. Guides get a third slot so one never replaces a
-report the user is reading.
+(viewer.ResultDialog) inside KiCad, and in the OS browser only where no WebView
+can be made. There are only ever a handful of such windows, one per *slot*: a
+slot is a named window that pages of one kind take turns in, so re-showing that
+kind reuses its window instead of piling up dialogs, while kinds that belong
+side by side (a scan's report and its grid views) keep their own. Guides get a
+third slot so one never replaces a report the user is reading.
 
 The hub owns those windows: it creates one on first use, raises and loads it on
 every show, and destroys it when the user closes it or the shell shuts down. It
@@ -31,18 +31,26 @@ from .viewer import ResultDialog
 
 # The viewer slots. Grid/report pages and the scan's combined report share the
 # results window (the primary view, one at a time); the scan's grid views get
-# their own so a finished scan can show both at once; guides get a third.
+# their own so a finished scan can show both at once; guides get a third; and
+# a run's wave animation a fourth, so it opens beside its report rather than
+# over it.
 RESULTS = "results"
 SCAN_GRID = "scan_grid"
 HELP = "help"
+WAVE = "wave"
 
 # Each slot's window caption (its title bar carries this plus the page title).
 _RESULTS_CAPTION = "Simulation results"
 _CAPTIONS = {
     RESULTS: _RESULTS_CAPTION,
     SCAN_GRID: _RESULTS_CAPTION,
+    WAVE: _RESULTS_CAPTION,
     HELP: f"{product.NAME} help",
 }
+
+
+# How far a new viewer window is stepped off the last one open (``_cascade``).
+_CASCADE = 40
 
 
 def file_url(path):
@@ -87,9 +95,9 @@ class ViewerHub:
     def present(self, slot, url, title):
         """Show ``url`` (a local ``file://`` one -- ``file_url``, or a viewer
         page with what it draws in its query) in ``slot``'s viewer window,
-        creating and centring the window on first use. Returns False when the
-        WebView can't be created (an install without wx.html2), having logged
-        where the page can be opened by hand.
+        creating and centring the window on first use. Where the WebView
+        can't be created, the page goes to the system browser instead
+        (``_in_browser``); False only when that fails too.
 
         Show comes before load so the WebView backend is realised first --
         it matters for the async Edge/WebView2 backend, which can drop a
@@ -104,15 +112,38 @@ class ViewerHub:
                     caption=_CAPTIONS.get(slot, _RESULTS_CAPTION),
                 )
             except Exception as exc:
-                self._log(f"Embedded viewer unavailable ({exc}); open manually: {url}")
-                return False
+                return self._in_browser(url, exc)
             viewer.Bind(wx.EVT_CLOSE, lambda event, s=slot: self.close(s))
             viewer.Centre()
+            self._cascade(viewer)
             self._viewers[slot] = viewer
         viewer.Show()
         viewer.Raise()
         viewer.load(url, title)
         return True
+
+    def _cascade(self, viewer):
+        """Step a new window off one already open, so a report and its wave
+        animation -- opened together after a run -- are two windows on screen
+        rather than one exactly covering the other."""
+        if self._viewers:
+            x, y = list(self._viewers.values())[-1].GetPosition()
+            viewer.SetPosition((x + _CASCADE, y + _CASCADE))
+
+    def _in_browser(self, url, why):
+        """No embedded viewer -- an install without wx.html2, which Debian's
+        ``kicad`` package does not pull in -- so the system browser: the pages
+        are made to open from ``file://``. Logged either way, with the address
+        when nothing could open it."""
+        import webbrowser
+
+        try:
+            opened = webbrowser.open(url)
+        except Exception:
+            opened = False
+        where = "opened in the system browser" if opened else "open manually"
+        self._log(f"Embedded viewer unavailable ({why}); {where}: {url}")
+        return opened
 
     def close(self, slot):
         """Destroy ``slot``'s window if it is open (the user closed it, or the

@@ -44,9 +44,17 @@ def board_saved_by(head):
 
 
 def get_kicad_version():
-    """(major, minor) of the running KiCad host, or None if undetectable."""
-    import pcbnew
+    """(major, minor) of the running KiCad host, or None if undetectable.
 
+    A Python with no pcbnew in it is one of the ways it is undetectable, and
+    not an unusual one: the command line runs on whatever interpreter the
+    caller has. So it answers None rather than raising -- the callers all treat
+    "cannot tell" as "say nothing", which is the right answer there too.
+    """
+    try:
+        import pcbnew
+    except ImportError:
+        return None
     return _parse_major_minor(pcbnew.GetBuildVersion())
 
 

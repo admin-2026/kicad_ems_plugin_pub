@@ -23,13 +23,24 @@ Modules:
                fills in
     passknobs — PassKnobs, the knobs of the pass itself (simulation time, Auto
                ground/source), built by the section that starts one
-    results  — the Results box: ResultsSection base + RunResultsSection, a
-               run's newest grid / report
-    speed    — SpeedSection, the Speed / accuracy slider
+    animation — AnimationSection, the simulate view's wave-animation tick
+    excitation — ExcitationGroup, the simulate view's Advanced ▸ Excitation
+               (pulse or continuous wave), which also relabels Auto time
+    results  — the Results box: ResultsSection base (the run picker) +
+               RunResultsSection (this board's archived runs) and
+               PassResultsSection (a designer's passes)
+    footprint — FootprintSection, a designer's last box: the button that puts
+               the structure it laid out on the board, with the advisory copper
+               check and the net note both products owe a placement
+    speed    — SpeedSection, the Speed / optimization slider
+    cellslider — CellSizeSection, the Cell size slider, its Auto tick and
+               Scan cell sizes
     marker   — FeedMarkerSection, the feed/port marker generator box
+    ports    — PortsSection (a package): the box for several numbered port
+               markers, their count and which of them are driven
     advanced — AdvancedSection, the collapsible Advanced pane
-    banner   — BannerSection base + PreflightBanner, the pre-flight banner
-               docked under a form
+    banner   — BannerSection base + PreflightBanner (a run's) and
+               DesignBanner (a designer's), the strip docked under a form
     guides   — GuidesSection, the About page's bundled documentation
     cli      — CliSection, the About page's shortcut to the command line
     docker   — DockerSection, the About page's container box: the tick, the
@@ -42,9 +53,12 @@ Modules:
 """
 
 from .advanced import AdvancedSection
-from .banner import PreflightBanner
+from .animation import AnimationSection
+from .banner import DesignBanner, PreflightBanner
+from .cellslider import CellSizeSection
 from .cli import CliSection
 from .docker import DockerSection
+from .excitation import ExcitationGroup
 from .feedback import FeedbackSection
 from .guides import GuidesSection
 from .intro import IntroSection
@@ -52,15 +66,17 @@ from .links import LinksSection
 from .log import LogSection
 from .marker import FeedMarkerSection
 from .passknobs import PassKnobs
-from .results import RunResultsSection
+from .results import PassResultsSection, RunResultsSection
 from .run import RunSection
 from .speed import SpeedSection
 from .versions import VersionsSection
 
 __all__ = [
     "AdvancedSection",
+    "AnimationSection",
     "CliSection",
     "DockerSection",
+    "ExcitationGroup",
     "FeedbackSection",
     "FeedMarkerSection",
     "GuidesSection",
@@ -68,9 +84,12 @@ __all__ = [
     "LinksSection",
     "LogSection",
     "PassKnobs",
+    "DesignBanner",
+    "PassResultsSection",
     "PreflightBanner",
     "RunResultsSection",
     "RunSection",
     "SpeedSection",
+    "CellSizeSection",
     "VersionsSection",
 ]

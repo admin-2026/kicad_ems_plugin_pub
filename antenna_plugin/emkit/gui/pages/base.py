@@ -47,14 +47,14 @@ Subclass contract:
     per-project settings file (settings), and call ``load_settings()`` once
     the form is built. A page with nothing to persist inherits the no-ops;
   * override ``shared_snapshot`` / ``shared_restore`` to take part in the
-    shared design form (gui.model) -- designform.DesignFormPage implements
+    shared design form (gui.model) -- sharedform.SharedFormPage implements
     both for the pages that carry it; the rest inherit the no-ops.
 """
 
 import wx
 
 from .. import mac_scroll
-from ..widgets import no_scroll_tree
+from ..widgets import drop_focus, no_scroll_tree
 
 
 class BookPage(wx.Panel):
@@ -104,8 +104,30 @@ class BookPage(wx.Panel):
             outer.Add(footer, 0, wx.EXPAND)
         self.SetSizer(outer)
         no_scroll_tree(self.scroll)
+        # Scrolling the form leaves the input box that had the focus (below,
+        # and the redirected wheel does the same from widgets._redirect_wheel).
+        # This is the scrollbar's path and the wheel's wherever wx scrolls the
+        # page itself, macOS included.
+        self.scroll.Bind(wx.EVT_SCROLLWIN, self._on_scrollwin)
         mac_scroll.watch(self.scroll)
         self._rewrap_labels()  # wrap once to the initial width
+
+    def _on_scrollwin(self, event):
+        """The form is about to scroll: let it (Skip -- wxScrollHelper stops if
+        a handler claims the event) and take the focus out of the form."""
+        event.Skip()
+        drop_focus(self.scroll)
+
+    # --- what this page adds to a run ----------------------------------------
+    def contribute(self, params):
+        """Add this page's own run parameters, past the shared four every page
+        answers with (``emkit.gui.sections.run.collect_run_params``).
+
+        Nothing, here: a page whose form is the shared sections has already said
+        everything it knows by the time this is called. It exists so that a flow
+        with a parameter of its own -- how many ports an S-parameter run drives,
+        and which of the S_ij it collects -- has one place to put it that is not
+        a branch in the core on which flow is running."""
 
     def relayout_footer(self):
         """The footer changed height or visibility (a banner rebuilt its rows):

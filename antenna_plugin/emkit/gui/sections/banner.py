@@ -2,7 +2,10 @@
 
 ``BannerSection`` is the reusable base -- a hidden ``INFOBK`` panel that renders
 a list of ``sim.simulate.Problem`` as rows (severity icon + message + an
-optional one-click Fix + a Help button), rebuilt only when the set changes.
+optional one-click Fix + a Help button), rebuilt only when the set changes. A
+message that doesn't fit wraps onto further lines rather than being ellipsized
+(``_wrap_rows``): these are sentences that say what is wrong *and* what to do
+about it, and one line cut the second half off.
 Unlike an ordinary section its widget is *not* built into the scrolled body: the
 banner must stay visible however far the form is scrolled, so its panel parents
 on the *page*, which docks it below the scroll (``BookPage.mount footer=``).
@@ -21,12 +24,14 @@ a designer came to offer a Start scan button on an unsaved board with Docker
 not installed and say nothing about either until it was pressed. Asked here, a
 page cannot be added that quietly leaves them out.
 
-Two banners subclass it:
+Three banners subclass it:
 
 * ``PreflightBanner`` (here) -- the simulate view's. All its rows are the
   base's; what it adds is gating the Run button and a status line for the fix.
-* ``AreaBanner`` (area_banner.py) -- the wizard's advisory area-marker warnings
-  (``markers.area_checks``), under those same blockers.
+* ``DesignBanner`` (here) -- a designer page's. The same blockers minus the
+  port-marker row, and it gates nothing: see the class.
+* ``AreaBanner`` (a product's own) -- a designer's advisory area-marker
+  warnings, added to ``DesignBanner``'s rows with ``_collect``.
 
 A subclass adds its own rows with ``_collect``; it may also override
 ``_after_refresh`` (to gate a button on the result), ``_fix_action`` (a
@@ -48,7 +53,7 @@ import time
 import wx
 
 from ..theme import ROW
-from ..widgets import enable
+from ..widgets import WrapLabel, enable
 from .base import Section
 from .cli import run_async
 
@@ -73,12 +78,12 @@ from .cli import run_async
 # reaches the engine.
 PROBE_TTL_S = 5.0
 
-_probed = None  # (monotonic seconds, rows) or None
+_probed = None  # (monotonic seconds, rows, project) or None
 _probing = False  # a worker is out asking
 _waiting = []  # what to call when it comes back
 
 
-def container_rows(when_ready=None):
+def container_rows(when_ready=None, project=None):
     """The rows saying this machine's container is not ready, or [].
 
     Answers immediately, from the last probe: this is called from a keystroke
@@ -86,11 +91,20 @@ def container_rows(when_ready=None):
     enough, a probe goes out on a worker and *when_ready* is called once it
     lands -- pass the caller's own refresh, and the row appears a beat after
     the page does.
+
+    ``project`` is the open board's project folder, which is part of the
+    question when it holds a recipe of its own -- so an answer remembered for a
+    different one is not an answer to this. In a window that is a Save As away
+    from the last probe, which is rare and cheap to be right about.
     """
-    if _probed is not None and time.monotonic() - _probed[0] < PROBE_TTL_S:
+    if (
+        _probed is not None
+        and _probed[2] == project
+        and time.monotonic() - _probed[0] < PROBE_TTL_S
+    ):
         return list(_probed[1])
-    _probe_soon(when_ready)
-    return list(_probed[1]) if _probed is not None else []
+    _probe_soon(when_ready, project)
+    return list(_probed[1]) if _probed is not None and _probed[2] == project else []
 
 
 def recheck_container():
@@ -105,10 +119,10 @@ def recheck_container():
     global _probed
 
     if _probed is not None:
-        _probed = (0.0, _probed[1])
+        _probed = (0.0, _probed[1], _probed[2])
 
 
-def _probe_soon(when_ready):
+def _probe_soon(when_ready, project=None):
     """Send one worker after the answer, however many banners are asking."""
     global _probing
 
@@ -117,24 +131,24 @@ def _probe_soon(when_ready):
     if _probing:
         return
     _probing = True
-    run_async(_probe)
+    run_async(lambda: _probe(project))
 
 
-def _probe():
+def _probe(project=None):
     """Worker: ask, remember, and tell whoever asked. No widget is touched."""
     global _probed, _probing
 
     try:
         from ...sim import simulate
 
-        rows = tuple(simulate.container_problems())
+        rows = tuple(simulate.container_problems(project))
     except Exception:
         # An engine that misbehaves is already a row of its own
         # (container_problems catches that itself), so what lands here is a
         # bug rather than a state -- and the banner's standing rule is that a
         # broken check costs a row and never the window.
         rows = ()
-    _probed = (time.monotonic(), rows)
+    _probed = (time.monotonic(), rows, project)
     _probing = False
     wx.CallAfter(_tell)
 
@@ -186,6 +200,7 @@ class BannerSection(Section):
         super().__init__(page)
         self._state = None  # last-rendered rows (skip rebuilds)
         self._dismissed = set()  # dismissed-warning keys, re-armed on clear
+        self._labels = []  # the rows' message labels, re-wrapped on resize
         self._build_panel()
 
     # --- construction ---------------------------------------------------------
@@ -199,7 +214,31 @@ class BannerSection(Section):
         )
         self._sizer = wx.BoxSizer(wx.VERTICAL)
         self.panel.SetSizer(self._sizer)
+        self.panel.Bind(wx.EVT_SIZE, self._on_panel_size)
         self.panel.Hide()
+
+    def _on_panel_size(self, event):
+        """The strip resized: re-wrap the messages to the new width (a narrower
+        window costs them a line, which the page has to give the strip)."""
+        event.Skip()
+        if self._wrap_rows():
+            self.page.relayout_footer()
+
+    def _wrap_rows(self):
+        """Wrap every row's message to what its buttons leave it; True when a
+        wrap width actually changed (so the caller relayouts once).
+
+        The messages are sentences -- what is wrong *and* what to do about it
+        -- so a row that doesn't fit grows downwards instead of ellipsizing,
+        which used to hide the half that said what to do."""
+        width = self.panel.GetClientSize().width
+        if width <= 0:  # not laid out yet; the first EVT_SIZE wraps them
+            return False
+        changed = False
+        for label in self._labels:
+            if label:  # skip any destroyed mid-teardown
+                changed = label.rewrap(width) or changed
+        return changed
 
     # --- refresh --------------------------------------------------------------
     def refresh(self):
@@ -275,13 +314,22 @@ class BannerSection(Section):
         # pages that start runs have one.
         advanced = getattr(self.page, "advanced", None)
         params = advanced.mask_params() if advanced is not None else {}
+        # ...and how many ports the board is run with is the page's own (its
+        # Ports box), so the markers are judged at the count a run would use.
+        self.page.contribute(params)
         return simulate.preflight(board, params)
 
     def _container_problems(self):
         """...and whether the container a solve would run in is ready. Refreshes
         again when the probe lands, since what comes back here is the answer
-        from before it was sent."""
-        return container_rows(when_ready=self.refresh)
+        from before it was sent.
+
+        The board's project folder goes with the question: a project with a
+        Dockerfile of its own runs in its own image, and whether *that* one is
+        built is what this page's row has to be about."""
+        from ..board import board_project_dir
+
+        return container_rows(when_ready=self.refresh, project=board_project_dir())
 
     def _safe_collect(self):
         try:
@@ -296,16 +344,25 @@ class BannerSection(Section):
         """Rebuild the banner rows to match ``problems`` (already
         dismissed-filtered); skipped when they haven't changed (a focus switch
         fires refresh, and a rebuild would flicker)."""
-        state = [(p.id, p.severity, p.message) for p in problems]
+        # The fix button is part of the row's identity, not just its text: the
+        # first refresh runs while the window is still being built, and a button
+        # that needs another page (Build image needs the About page's Docker
+        # box) cannot be offered yet. Without it here that row would never be
+        # rebuilt, and the button would stay missing for the window's life.
+        state = [(p.id, p.severity, p.message, self._fix_label(p)) for p in problems]
         if state == self._state:
             return
         self._state = state
         self._sizer.Clear(True)  # destroys the previous rows' widgets
+        self._labels = []
         text_fg = wx.SystemSettings.GetColour(wx.SYS_COLOUR_INFOTEXT)
         for p in problems:
             self._add_row(p, text_fg)
         if problems:
             self._sizer.AddSpacer(ROW)
+        # Wrap before the page is asked for room, so what it fits is the height
+        # the wrapped rows really need.
+        self._wrap_rows()
         self.panel.Show(bool(problems))
         # The strip just changed height (or went away): let the page re-fit the
         # scroll around it. A hidden panel takes no room in the page sizer, so
@@ -313,24 +370,19 @@ class BannerSection(Section):
         self.page.relayout_footer()
 
     def _add_row(self, problem, text_fg):
-        row = wx.BoxSizer(wx.HORIZONTAL)
-        icon = "⛔" if problem.severity == "block" else "⚠"
-        txt = wx.StaticText(
-            self.panel, label=f"{icon}  {problem.message}", style=wx.ST_ELLIPSIZE_END
-        )
-        txt.SetToolTip(problem.message)  # the row may be ellipsized
-        txt.SetForegroundColour(text_fg)
-        row.Add(txt, 1, wx.ALIGN_CENTER_VERTICAL)
+        # The buttons are built first though they sit last: their width is the
+        # part of the strip the message may not wrap into.
+        buttons = []
         fix = self._fix_action(problem)
         if fix is not None:
             label, handler = fix
             btn = wx.Button(self.panel, label=label, style=wx.BU_EXACTFIT)
             btn.Bind(wx.EVT_BUTTON, handler)
-            row.Add(btn, 0, wx.ALIGN_CENTER_VERTICAL | wx.LEFT, ROW)
+            buttons.append(btn)
         help_btn = wx.Button(self.panel, label="? Help", style=wx.BU_EXACTFIT)
         help_btn.SetToolTip("Open the guide for this issue")
         help_btn.Bind(wx.EVT_BUTTON, lambda event, prob=problem: self._open_help(prob))
-        row.Add(help_btn, 0, wx.ALIGN_CENTER_VERTICAL | wx.LEFT, ROW)
+        buttons.append(help_btn)
         # Warnings are dismissible; blockers stay put (they gate the run). The
         # dismissal is remembered only while the warning keeps recurring
         # unchanged -- see the module docstring / refresh.
@@ -338,8 +390,31 @@ class BannerSection(Section):
             close = wx.Button(self.panel, label="✕", style=wx.BU_EXACTFIT)
             close.SetToolTip("Dismiss this warning (it returns if it recurs)")
             close.Bind(wx.EVT_BUTTON, lambda event, prob=problem: self._dismiss(prob))
-            row.Add(close, 0, wx.ALIGN_CENTER_VERTICAL | wx.LEFT, ROW)
+            buttons.append(close)
+        icon = "⛔" if problem.severity == "block" else "⚠"
+        txt = WrapLabel(
+            self.panel,
+            label=f"{icon}  {problem.message}",
+            margin=2 * ROW + sum(b.GetBestSize().width + ROW for b in buttons),
+        )
+        txt.SetForegroundColour(text_fg)
+        self._labels.append(txt)
+        row = wx.BoxSizer(wx.HORIZONTAL)
+        row.Add(txt, 1, wx.ALIGN_CENTER_VERTICAL)
+        for btn in buttons:
+            row.Add(btn, 0, wx.ALIGN_CENTER_VERTICAL | wx.LEFT, ROW)
         self._sizer.Add(row, 0, wx.EXPAND | wx.LEFT | wx.RIGHT | wx.TOP, ROW)
+
+    def _fix_label(self, problem):
+        """The label of this problem's fix button, or None -- what ``_rows``
+        compares. Never lets a broken lookup cost the banner: a row without its
+        button is still the message the user needs."""
+        try:
+            fix = self._fix_action(problem)
+        except Exception as exc:
+            self.log(f"fix lookup failed: {exc}")
+            return None
+        return fix[0] if fix else None
 
     # --- subclass hooks -------------------------------------------------------
     def _collect(self):
@@ -350,6 +425,12 @@ class BannerSection(Section):
 
     def _after_refresh(self, problems):
         """React to a fresh problem list (e.g. gate a button). Default: none."""
+
+    def asked_to_run(self):
+        """A run was asked for on this page, called just before the refresh
+        that decides whether it starts. Default: nothing -- a banner that holds
+        nothing back until it is asked has nothing to un-hold
+        (PreflightBanner does; see HELD_UNTIL_ASKED)."""
 
     def _fix_action(self, problem):
         """(label, handler) for a problem with a one-click remedy, else None.
@@ -393,11 +474,14 @@ class BannerSection(Section):
             container.NO_IMAGE: "Build image",
             container.STALE: "Rebuild image",
             container.KICAD_OLDER: "Rebuild image",
+            container.NO_PROJECT_IMAGE: "Build image",
+            container.RECIPE_CHANGED: "Rebuild image",
         }.get(problem.state)
         if label is None or self._docker_box() is None:
             return None
+        fresh = (container.NO_IMAGE, container.NO_PROJECT_IMAGE)
         return label, (
-            lambda event, rebuild=problem.state != container.NO_IMAGE: self._on_build(
+            lambda event, rebuild=problem.state not in fresh: self._on_build(
                 event, rebuild
             )
         )
@@ -477,6 +561,21 @@ class BannerSection(Section):
         show_guide(self.page, problem.help, problem.title)
 
 
+# What is held back until a run is asked for. The port markers are placed from
+# the box a few centimetres above this strip, so on a board nobody has marked
+# yet that row is not a fault to report -- it is the next thing to do, and the
+# window has just opened. Shown as a blocker from the first refresh it read as
+# an error the user had already made before they had a chance to do anything at
+# all, which is the one thing a banner must not do.
+#
+# Pressing Run is that chance taken (``asked_to_run``): the refusal then arrives
+# as the row and as the reason the run did not start, which is the same moment
+# it would have arrived at before this check existed -- but before a gerber is
+# plotted rather than minutes into one. It stays from then on, so a board that
+# is still unmarked keeps the row and the greyed button.
+HELD_UNTIL_ASKED = ("ports",)
+
+
 class PreflightBanner(BannerSection):
     """The simulate view's pre-flight banner: what would stop a run, one row per
     problem, and nothing else -- the rows are all the base's (``_run_blockers``:
@@ -485,10 +584,34 @@ class PreflightBanner(BannerSection):
     it gates the Run button while any "block" problem exists, and reports a fix
     on the Run section's own status line. Refreshed at dialog open, on window
     focus (the user may fix the stackup in Board Setup and come back) and at
-    the top of a run."""
+    the top of a run.
+
+    One row waits for that last refresh rather than showing at open: see
+    ``HELD_UNTIL_ASKED``."""
 
     _check_name = "pre-flight"
     starts_runs = True
+
+    def __init__(self, page):
+        self._asked = False  # has a run been asked for yet? (asked_to_run)
+        super().__init__(page)
+
+    def asked_to_run(self):
+        """Run (or Generate grid) was pressed: nothing is held back from here
+        on. Called before the run's own pre-flight refresh, so the rows that
+        were waiting are in the list that refresh returns -- which is what
+        stops the run and what it reports."""
+        self._asked = True
+
+    def _run_blockers(self):
+        """...minus what is waiting for a run to be asked for (see
+        HELD_UNTIL_ASKED). Filtered here rather than in the check, so the CLI's
+        ``preflight`` verb and the run's own gate still see every one of them:
+        what is deferred is *saying* it, never the refusal."""
+        rows = super()._run_blockers()
+        if self._asked:
+            return rows
+        return [p for p in rows if p.id not in HELD_UNTIL_ASKED]
 
     def _after_refresh(self, problems):
         # The Run section owns the Run button; hand it the blocked state so it
@@ -499,3 +622,33 @@ class PreflightBanner(BannerSection):
         # This page has a line for exactly this, right under the button the
         # problem is about.
         self.page.run._set_status(text)
+
+
+class DesignBanner(BannerSection):
+    """A designer page's banner: what would stop the pass its sweep starts,
+    said before the button is pressed rather than after.
+
+    A designer starts as many solves as its sweep has candidates, so every
+    blocker a run has it has too -- an unsaved board, a stackup with no
+    thicknesses, a container that is not there (``_run_blockers``). Two things
+    differ from the simulate view's, and both follow from *what a designer
+    drives*:
+
+    **The port markers are not one of them.** A sweep drives the ports of the
+    candidate it is solving -- the geometry it just laid out, marker or no
+    marker -- so a board with none on it yet is exactly the board a designer is
+    for: the markers go down *with* the part, from the Footprint step below.
+
+    **It gates no button.** The pass refuses on its own, in the same words,
+    before it plots a gerber; and a designer's page has no Run section to hand
+    a blocked state to. What these rows add is being told in time, which is the
+    whole of the job here -- so ``_after_refresh`` and ``_say`` stay the base's
+    (the run log, which every page has).
+
+    A product with advisory checks of its own adds them with ``_collect``."""
+
+    _check_name = "pre-flight"
+    starts_runs = True
+
+    def _run_blockers(self):
+        return [p for p in super()._run_blockers() if p.id != "ports"]

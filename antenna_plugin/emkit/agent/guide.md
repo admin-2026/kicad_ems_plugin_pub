@@ -35,13 +35,20 @@ none of it and takes over `python` on PATH. The launcher above re-execs into
 the interpreter the plugin recorded the last time its window opened, so there
 is no table of paths to learn.
 
+That same KiCad install also ships `kicad-cli`, which pairs well with this
+command line: it does the board things this tool does not — a DRC report, a
+render, gerbers, a netlist — on the very same `.kicad_pcb` these verbs read.
+
 ## The loop
 
     {{command}} guide                                    # this page
     {{command}} versions                                 # is the chain sane
     {{command}} preflight     --board <board.kicad_pcb>  # would a run be refused
+    {{command}} board stackup --board <board.kicad_pcb> --copper-um 35 \
+        --dielectric-mm 1.51 --er 4.5 --tand 0.02        # only if it has none
     {{command}} settings init --board <board.kicad_pcb>  # a form, if there is none
-    cp <project>/simulation/settings.yaml my.yaml        # ...then edit the copy
+    cp <project>/simulation/{{settings}} my.yaml        # ...then edit the copy
+    {{command}} preflight     --board <board.kicad_pcb> --settings my.yaml
     {{command}} run start     --board <board.kicad_pcb> --settings my.yaml --grid-only
     {{command}} run start     --board <board.kicad_pcb> --settings my.yaml
     {{command}} run status    --board <board.kicad_pcb>  # poll this one
@@ -49,12 +56,23 @@ is no table of paths to learn.
     {{command}} run log       --board <board.kicad_pcb> --severity warning
     {{command}} results show  --board <board.kicad_pcb>  # numbers and a verdict
     {{command}} results show  --board <board.kicad_pcb> --job <id>  # ...an older run
+    {{command}} results show  --board <board.kicad_pcb> --draw      # ...and a page to open
 
-Every verb but `guide`, `versions` and `docker` takes `--board <path>`. It reads
-that file; there is no handle on whatever board KiCad has open.
+A board KiCad never opened Board Setup on has no physical stackup, and every
+width and layer a run meshes comes off it. `board stackup` writes one — the
+numbers are yours, from your fabricator's stackup: the foil thickness, and each
+dielectric's thickness, permittivity and loss tangent. It refuses a board that
+already has one; that is Board Setup's to change.
 
-`--json` goes **before** the verb (`{{command}} --json run status …`) and every
-verb honours it — usage errors included, so a caller parsing stdout never has
+Every verb but `guide`, `versions` and `docker` takes `--board <path>`. It works
+on that file; there is no handle on whatever board KiCad has open. Almost all of
+them only read it — a verb that *writes* one says so on its own page and refuses
+a board KiCad has open, since the editor holds its own copy and would overwrite
+the change on its next save.
+
+`--json` may go anywhere on the line (`{{command}} --json run status …` and
+`{{command}} run status … --json` are the same command), and every verb
+honours it — usage errors included, so a caller parsing stdout never has
 to also watch stderr to find out it failed.
 
 `--help` works at every level and is the real reference: `{{command}} --help`
@@ -69,6 +87,7 @@ anything you can. When something other than a person is driving — which is wha
 this page is for — a solver confined to one mounted directory, with no network,
 is the better default:
 
+    {{command}} docker                                   # a person: build, then a shell in it
     {{command}} docker status                            # ready? if not, why
     {{command}} docker build                             # minutes: it installs KiCad
     {{command}} docker on                                # every run from now on
@@ -76,9 +95,12 @@ is the better default:
 
 The image holds KiCad, this plugin, this command line and the solver, so it is
 also somewhere to work: mount a project at `/work` and every verb above is
-there. **Rebuild it after a plugin update** (`docker rebuild`) — the plugin's
-own code is copied inside, so an upgraded install asks for an image tag that
-does not exist yet, and `docker status` says so.
+there — including `docker status`, which in there answers `inside` rather than
+hunting for an engine that is not in the container and never was.
+
+**Rebuild it after a plugin update** (`docker rebuild`) — the plugin's own code
+is copied inside, so an upgraded install asks for an image tag that does not
+exist yet, and `docker status` says so.
 
 A run that wants a container it cannot have is refused with the reason and the
 fix, never quietly run outside one. On macOS there is no outside: no macOS
@@ -88,8 +110,11 @@ through the container.
 ## A run costs minutes
 
 Everything above except the two `run start` lines costs milliseconds. A solve
-is minutes — 429 s for a small board on a coarse mesh, measured. So reason
-about a board for free, and spend a run deliberately.
+is the one slow thing, and how slow is the board's answer rather than this
+page's: tens of seconds for a small board on a coarse mesh (36 s measured),
+many minutes once the board or the mesh grows (429 s measured on another).
+Halving the cell is roughly 16x the wall clock. So reason about a board for
+free, time your own first run, and spend the rest deliberately.
 
 `run start` therefore never waits. It answers a **job id** — the timestamp
 naming the folder that run writes into — and leaves the solver going. Poll
@@ -98,7 +123,7 @@ because the solver's output is a flood.
 
 **That id is the only handle there is.** `run status`, `run log`, `run sample`,
 `run stop` and `results show` all take the same `--job <id>`, and it is also
-the name of the folder under `simulation/results/` holding everything that run
+the name of the folder under `simulation/{{results}}/` holding everything that run
 produced — its numbers, its state and its log. Nothing asks for a path to a
 dump. Without `--job` each of them means the newest run of that board.
 
@@ -128,24 +153,41 @@ and no report, so read it with `run log` rather than `results show`. Doing it
 first turns "the board was wrong" from minutes into moments — and the mesh it
 previews is exactly the one the solve would use.
 
+**`--cell-scan` answers what cell size to pay for, before you pay.** It meshes
+nothing and solves nothing: the solver plans the board at a range of base
+cells and says, for each, the lattice, the memory, the work, how many cells
+cross the driven copper and how far off it draws the copper's width.
+
+    {{command}} run start     --board <board.kicad_pcb> --settings my.yaml --cell-scan
+    {{command}} results cells --board <board.kicad_pcb>  # the table, Auto marked
+    {{command}} run start     --board <board.kicad_pcb> --settings my.yaml \
+        --cell-scan --cell-range 0.2:0.6                 # ...zoom in
+
+The row marked `*` is the cell a run gets with `adv.cell_mm` blank (Auto).
+To pay for another, set `adv.cell_mm` to it in your copy of the settings —
+the key the window's Cell size slider writes. `results cells` also says the
+cell the newest lattice was actually built at, and whether a memory-budget
+re-mesh moved it.
+
 ## The settings file — read it, copy it, edit the copy
 
 **A run is built from a form**, and the form is a flat `key: value` YAML file
 beside the board:
 
-    <project>/simulation/settings.yaml
+    <project>/simulation/{{settings}}
 
 That file is the window's. It rewrites it whenever it closes and whenever it
 starts a run, so an edit made there lives until the next time somebody opens
 the plugin — which is not long enough to be worth debugging. **Copy it, edit
 the copy, and run the copy:**
 
-    cp <project>/simulation/settings.yaml my.yaml
+    cp <project>/simulation/{{settings}} my.yaml
     <edit my.yaml>
     {{command}} run start --board <board.kicad_pcb> --settings my.yaml
 
-`--settings` takes any path. Without it a run reads the board's own file, which
-is the right thing when the point is to run what the window is set to.
+`--settings` takes any path, on `preflight` as well as on `run start`. Without
+it both read the board's own file, which is the right thing when the point is
+to run what the window is set to.
 
 **If there is no such file**, the window has never been open on that board.
 Write a starter and fill in what it leaves blank:
@@ -166,14 +208,48 @@ one:
 - **A blank value means the automatic one.** Every `adv.*` field is a runner
   knob whose 0 is derived from the board and the band — leave it blank unless
   you have a reason, and the reason is usually in `emkit/config.py`, where each
-  knob says what its auto resolves to.
-- **Do not spell a key the way `pcb.yaml` spells it.** The form is the window's
+  knob says what its auto resolves to. The one exception is the six
+  `adv.margin_faces_mm.<face>` fields (`x_lo x_hi y_lo y_hi z_lo z_hi`): there
+  blank means "this face takes `adv.margin_mm`", and 0 is a real face — no air
+  at all between the board and the boundary on that side.
+- **Do not spell a key the way `{{config}}` spells it.** The form is the window's
   vocabulary (`adv.cell_mm`, `no_refine_xy`, `freq`); the config is the
   runner's (`cell_mm`, `refine_xy`, `fpattern_ghz`). A config key in a settings
   file is *refused by name* rather than quietly ignored, and the message says
   how the form spells it.
 
-## Four things worth knowing before you get them wrong
+## Many variants: the loop is yours to write
+
+**Nothing here sweeps.** A form is one run, so a set of runs is a loop over a
+set of forms — a `for` and three verbs, which is less to learn than a flag pair
+would be and leaves every variant readable afterwards by its own job id:
+
+    for f in 2.40 2.45 2.50; do
+      sed "s/^freq:.*/freq: $f/" {{settings}} > freq-$f.yaml
+      {{command}} run start --board <board.kicad_pcb> --settings freq-$f.yaml
+      while {{command}} --json run status --board <board.kicad_pcb> \
+          | grep -q '"state": "running"'; do sleep 30; done
+      {{command}} results show --board <board.kicad_pcb>
+    done
+
+Everything the form holds sweeps that way — the target, the mesh, the
+materials, the geometry knobs of whatever this flow designs. The form is flat
+`key: value` YAML, so one variant is one line rewritten, and the section above
+is where each key comes from.
+
+**A variant that changes the board is a new board, and a copy is the cheapest
+one.** Everything a run reads and writes sits beside the board file — the
+settings file, the config, the results, the lock — so
+
+    mkdir v3 && cp <board.kicad_pcb> v3/
+
+is a whole second project: its own `simulation/`, its own job ids, its own
+results. Variants of the *same* board need no copy — runs of one board overlap
+(below). What no copy changes is the machine: every solver meshes as if it
+owned the box, so two at once are both slower than either alone, and on a tight
+box they are two failures.
+
+## Five things worth knowing before you get them wrong
 
 - **Nothing is defaulted.** A missing input is a refusal that names what to
   set. There is no fallback frequency, substrate, impedance or port. If a verb
@@ -187,10 +263,17 @@ one:
   another one, the window, or a session that has since closed.
 - **The board is read as last saved.** An unsaved edit in KiCad is invisible
   here. Zone fills are read as stored and nothing refills them.
-- **One run per board.** A second `run start` on a board that already has one
-  going is *refused*, naming the live job: the two would write one config,
-  overwrite each other's dumps and share one stop request. A run alongside a
-  *different* board's run is fine.
+- **Runs may overlap.** A second `run start` on a board that already has one
+  going starts; it is not refused. Each run happens wholly inside the folder
+  its id names — its own config, gerbers, control file and dumps — so `run
+  stop --job <id>` ends the one it names and leaves the other stepping. What
+  they share is the machine: every solve meshes as if it owned the box, so a
+  start reports what else is in flight and both will be slower.
+- **Board writers do not overlap.** The verbs that write the board
+  ({{board-writers}}) read it, change a copy in memory and save it back, so two of them at once would end with one overwriting the
+  other's work whole. That is refused rather than done: a save onto a file that
+  moved since it was read writes nothing and says so, and re-running the
+  command picks up the board as it stands. Run them one after another.
 
 ## The board's project folder
 
@@ -200,9 +283,9 @@ the board and a copy of the settings file:
 | path | what it is |
 |---|---|
 | `<project>/<board>.kicad_pcb` | the board, read as last saved |
-| `<project>/simulation/settings.yaml` | the form a run is built from — yours to copy, the window's to rewrite (see above) |
-| `<project>/simulation/pcb.yaml` | the runner's config, rewritten every run — never edit |
-| `<project>/simulation/results/<stamp>/` | one run, whole. `{{dump}}` is its numbers, `job.json` its state, `run.log` what the solver printed. The stamp is the job id |
+| `<project>/simulation/{{settings}}` | the form a run is built from — yours to copy, the window's to rewrite (see above) |
+| `<project>/simulation/{{config}}` | the runner's config, rewritten every run — never edit |
+| `<project>/simulation/{{results}}/<stamp>/` | one run, whole. `{{dump}}` is its numbers, `job.json` its state, `run.log` what the solver printed. The stamp is the job id |
 | `<project>/simulation/running/` | one lock file per live run, visible across processes |
 
 Everything under `simulation/` is generated output and can be deleted whole.

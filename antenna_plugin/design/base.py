@@ -38,6 +38,8 @@ unit-testable off KiCad (tests/test_designs.py checks the contract itself).
 import inspect
 from typing import NamedTuple
 
+from ..emkit.agent import areaverb
+from ..emkit.numbers import mm, positive  # noqa: F401  (shared spellings)
 from . import geometry, sizing
 
 
@@ -126,8 +128,10 @@ class AntennaDesign:
     # asks for -- the wizard grows a Ground-layer picker for a design that says
     # yes (gui/sections/area.py) and the area checks then hold the board to
     # that plane instead of warning about it (markers/area_checks.py). No
-    # geometry depends on it: the plane is the user's own copper, plotted with
-    # the rest of the board, and nothing here draws it.
+    # *solved* geometry depends on it -- it is the marked area's own rectangle,
+    # never anything patch-shaped -- but it is drawn: spliced into the scan's
+    # gerbers, sketched by the preview and placed as copper of the generated
+    # footprint (design/wizard_scan.py ground_rect, design/footprints.py).
     needs_ground_plane = False
 
     # Where a freshly placed area marker's feed arrow sits along its edge, as a
@@ -146,6 +150,82 @@ class AntennaDesign:
 
     params = ()  # tuple[Param], in table order
     columns = ()  # tuple[Column]: derived metrics worth a column
+
+    # --- the area marker ------------------------------------------------------
+    # What this topology's marker takes besides its rectangle. Declared rather
+    # than spelled out in the command line that offers it, so a topology that
+    # wants a marker of a different shape brings its own knobs with it and the
+    # verb keeps working: `design area` builds its flags from what the designs
+    # here declare (emkit/agent/areaverb.py).
+    #
+    # Both of these are the *arrow*, which is what this flow's marker carries
+    # and the coupler's does not. They are on the base class because every
+    # antenna topology is laid out in the same marker -- a design overrides
+    # them when it grows a different one, not to change a word of the help.
+    area_params = (
+        areaverb.AreaParam(
+            "feed_edge",
+            "Feed edge",
+            kind=str,
+            choices=geometry.EDGES,
+            default=geometry.EDGES[0],
+            reading=(
+                "Which side of the rectangle the feed enters from, and so "
+                "which way the antenna runs (bottom = the max-Y side, as "
+                "KiCad draws it). The starter rectangle is turned with it"
+            ),
+        ),
+        areaverb.AreaParam(
+            "feed_frac",
+            "Feed position",
+            default=lambda design: design.feed_frac,
+            reading=(
+                "Where along that edge the feed enters, 0..1 from the edge's "
+                "smaller coordinate (left to right, or top to bottom). The "
+                "design's own starting position by default; the answer "
+                "reports where it actually landed, which is slid clear of the "
+                "corners"
+            ),
+        ),
+    )
+
+    @property
+    def area_marker(self):
+        """The marker module this topology's area is drawn and read with --
+        ``placed_markers`` / ``place_marker``, and the rest of what
+        ``markers/area_marker.py`` is.
+
+        Named by the design rather than imported by whatever wants one, so
+        that "which marker does this topology use" is answered in the same
+        place as every other fact about it. A property with the import inside
+        it because this package may import neither wx nor pcbnew, and a marker
+        module is the board's side of the fence even when it happens to reach
+        pcbnew lazily itself.
+        """
+        from ..markers import area_marker
+
+        return area_marker
+
+    def area_starter_mm(self, f0_ghz, knobs):
+        """How big a fresh marker for this topology is drawn, ``(width,
+        height)`` in mm at ``f0_ghz``, with the marker's own knobs to hand.
+
+        A design measures its starter as *along the feed edge* by *in front of
+        it* (``area_hint_mm``), which is a width and a height only while the
+        feed is on a horizontal edge. Feed from a side and the two swap --
+        otherwise a marker asked for on the left is the one shape the design
+        cannot lie down in, and the first thing the caller would meet is
+        `design show` reporting that it does not fit.
+
+        That swap lives here and not in the thing placing the marker: it is a
+        fact about this marker's arrow, and the arrow is what this design
+        declared. A topology whose marker has no edge to feed from answers
+        without ever looking at ``knobs``.
+        """
+        along, deep = self.area_hint_mm(f0_ghz)
+        if knobs.get("feed_edge") in geometry.SIDE_EDGES:
+            along, deep = deep, along
+        return (along, deep)
 
     # --- solving --------------------------------------------------------------
     def solve(self, area, edge, frac, values):
@@ -167,7 +247,12 @@ class AntennaDesign:
     def footprint_pads(self, geo):
         """The generated footprint's pads as ``(number, point)`` pairs in the
         solved frame. Pad 1 is the feed for every design; a topology with a
-        second connection (an inverted-F's ground pin) adds it."""
+        second connection (an inverted-F's ground pin) adds it.
+
+        Pads the antenna's own copper *connects*, that is: the ground plane a
+        patch radiates against travels on the same footprint and gets a pad of
+        its own there, but never one of these -- it is a different net, and
+        what these declare is the net tie (design/footprints.py)."""
         return (("1", geo.feed),)
 
     # --- provided -------------------------------------------------------------
@@ -243,16 +328,74 @@ class AntennaDesign:
             "",
             inspect.getdoc(inspect.getmodule(type(self))) or "",
             "",
-            f"Knobs, as lo … start … hi in mm at {f0_ghz:g} GHz "
-            "(a relative seed scales with 1/frequency):",
+            "Knobs, under the settings-file key that sets each one. The value "
+            f"is this design's\nown starting point at {f0_ghz:g} GHz and the "
+            "range after it is what the window's row\nopens on -- every "
+            "number is in mm, and a relative seed scales with 1/frequency.\n"
+            "As everywhere on this page, the note after the `#` is the page's: "
+            "write the key\nand the value only (`design show` prints the "
+            "missing ones ready to paste):",
         ]
         for p in self.params:
             lo, hi, value = p.seed.at(q)
             out.append(
-                f"  {p.key} — {p.label}: {mm(lo)} … {mm(value)} … {mm(hi)} mm"
-                f"{self._role(p)}"
+                f"  {settings_key(self, p.key)}: {mm(value)}"
+                f"   # {p.label}, {mm(lo)} … {mm(hi)} mm{self._role(p)}"
             )
             out.append(f"      {p.reading}")
+        if self.needs_ground_plane:
+            out.append(
+                f"  {settings_key(self, 'ground_layer')}: B_Cu"
+                "   # a KiCad copper layer, not a millimetre"
+            )
+            out.append(
+                "      The layer this design radiates against. It is placed "
+                "with the antenna and simulated under every candidate, so it "
+                "is required rather than defaulted."
+            )
+        out.append(
+            f"  {settings_key(self, 'feed_net')}:"
+            "   # a board net name, not a millimetre — optional"
+        )
+        out.append(
+            "      The net the placed copper joins on the feed layer, where "
+            "that layer is an inner one and the copper is placed as filled "
+            "zones. Left blank the copper lands netless; nothing is inferred "
+            "from a net's name. On the top or bottom copper the antenna is a "
+            "pad, whose net is the board's to give, and this is ignored."
+        )
+        if self.needs_ground_plane:
+            out.append(
+                f"  {settings_key(self, 'ground_net')}:"
+                "   # a board net name — optional, same rule"
+            )
+            out.append(
+                "      The net the placed ground plane joins, on an inner ground layer."
+            )
+        out.append("")
+        out.append(
+            "A form the window has saved carries three more keys per design. "
+            "They are the\nwindow's scan rows, kept between launches, and "
+            "nothing on this command line reads\nany of them:"
+        )
+        out.append(
+            f"  {settings_key(self, '<knob>', 'min')} / "
+            f"{settings_key(self, '<knob>', 'max')}   # that row's bounds, in mm"
+        )
+        out.append(f"  {settings_key(self, 'param')}   # which knob the scan sweeps")
+        out.append(
+            f"  {settings_key(self, 'count')}   # how many candidates that sweep solves"
+        )
+        out.append(
+            "      A bound pair is not a limit on the knob: only the swept "
+            "row's is read, as the two ends of the sweep (blank on the "
+            "resonant length sweeps a band around the quarter wave instead), "
+            "and every other row's is greyed out beside a value that may sit "
+            "anywhere. `design show` and `design place` read the bare "
+            f"`{settings_key(self, '<knob>')}` above and fit it to the *area "
+            "marker*, so a value outside its own min/max is placed without "
+            "comment."
+        )
         if self.columns:
             out.append("")
             out.append(
@@ -272,11 +415,21 @@ class AntennaDesign:
         return ""
 
 
-def mm(value):
-    """A millimetre number for a status line or a table cell: two decimals at
-    most, trailing zeros dropped. Geometry is kept at full precision
-    internally and only rounded where a human reads it."""
-    return f"{round(value, 2):g}"
+def settings_key(design, *parts):
+    """Where a design's own knobs live in the saved form:
+    ``scan.<design>.<part>…``.
+
+    Every designer page has its own rows and they all share one settings file,
+    so the keys are namespaced by design key. Here, on the contract, because
+    three unrelated readers need the same spelling -- the window's Scan
+    section, the command line that reads a form without one, and ``guide``,
+    which prints the line a caller types (design/placement.py re-exports it,
+    being where the rest of the form-to-copper story is).
+
+    ``design`` is the design or just its key, so a reader holding a payload
+    rather than the object still spells the key one way."""
+    key = design if isinstance(design, str) else design.key
+    return ".".join(("scan", key) + parts)
 
 
 def min_pitch_mm(trace_w_mm):
@@ -300,13 +453,3 @@ def min_edge_gap_mm(trace_w_mm):
     exactly the gap the knob setting it exists to open (an inverted-F's
     height, an L-monopole's stem), so it is refused rather than drawn."""
     return trace_w_mm / 2 + geometry.TRACK_GAP_MM
-
-
-def positive(values, key, label):
-    """Read ``values[key]`` as a positive mm number, or raise with its
-    user-facing ``label`` -- the guard every design's ``solve`` opens with, so
-    a blank or nonsensical knob fails the same way whatever the topology."""
-    v = values.get(key)
-    if v is None or v <= 0:
-        raise ValueError(f"{label} must be positive")
-    return float(v)

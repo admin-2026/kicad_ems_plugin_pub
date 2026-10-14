@@ -9,8 +9,10 @@ the other side of the board**, which is what turns the two open ends of the
 rectangle into the slots that do the work. So a patch wizard is only half done
 when the copper is drawn: the layer carrying that plane is picked in the Area
 box (``needs_ground_plane``), and the plane travels with every candidate --
-spliced onto that layer for the scan (wizard_scan.ground_polys) and sketched
-there by the preview, so a patch is simulated as the two conductors it is.
+spliced onto that layer for the scan (wizard_scan.ground_polys), sketched
+there by the preview and placed there with the footprint, as a filled zone
+(footprints._ground_zone), so a patch is simulated -- and fabricated -- as the
+two conductors it is.
 
 The feed is a microstrip line running in from the area's feed edge, and it is
 **inset**: it does not stop at the patch's edge but runs into a notch cut into
@@ -112,9 +114,8 @@ class PatchDesign(AntennaDesign):
         "microstrip line let into it for the match."
     )
     wiring = (
-        "Route your 50 ohm microstrip to pad 1 and keep an unbroken ground "
-        "pour on the layer picked in the Area box — the patch radiates "
-        "against that plane."
+        "Route your 50 ohm microstrip to pad 1. The plane the patch radiates "
+        "against is placed with it, on the layer picked in the Area box."
     )
     footprint_prefix = "Patch"
 

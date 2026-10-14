@@ -41,6 +41,7 @@ registry = load("design.registry")
 area_marker = load("markers.area_marker")
 boardshapes = load("emkit.markers.boardshapes")
 area_section = load("gui.sections.area")
+widgets = load("emkit.gui.widgets")
 
 wx = wx_stub.wx
 pcbnew = sys.modules["pcbnew"]
@@ -139,7 +140,7 @@ def _arrow_shapes(board):
 
 
 def _decode(board):
-    return _with_kicad(board, lambda: area_marker.decode_marker(_group(board)))
+    return _with_kicad(board, lambda: area_marker.read(_group(board)))
 
 
 def _corners(board):
@@ -174,7 +175,7 @@ def _type_angle(board, section, text):
 
 def _drag_angle(board, section, degrees):
     """Work the Angle slider by hand — the other half of the same control."""
-    position = int(round(degrees * area_section.ANGLE_SCALE))
+    position = int(round(degrees * widgets.ANGLE_SCALE))
     return _with_kicad(board, lambda: section.angle.slider.adjust(position))
 
 

@@ -30,6 +30,25 @@ from ... import product
 from .. import hostprefs
 from . import builds, container
 
+# What one solver invocation is asked to do. One value rather than a flag per
+# mode, so a run cannot ask for two of them: a full solve, the lattice alone
+# (``--grid-only``), or the cell-size scan (``--cell-scan``, solver 1.67.0+),
+# which plans the board at a range of cells and solves nothing.
+FULL, GRID, CELLS = "full", "grid", "cells"
+_FLAGS = {FULL: (), GRID: ("--grid-only",), CELLS: ("--cell-scan",)}
+
+
+def flags(mode, cell_range=None):
+    """The solver arguments for ``mode``. ``cell_range`` (``"A:B"`` in mm)
+    zooms a scan into that span, and is refused for any other mode, as the
+    solver refuses ``--cell-range`` without ``--cell-scan``."""
+    if cell_range and mode != CELLS:
+        raise ValueError("a cell range only applies to a cell-size scan")
+    args = list(_FLAGS[mode])
+    if cell_range:
+        args += ["--cell-range", str(cell_range)]
+    return args
+
 
 class LaunchError(RuntimeError):
     """A run that cannot be started, with the reason and the fix in it.
@@ -76,10 +95,9 @@ class Launcher:
             return f"solver: {self.exe}"
         return f"solver: {os.path.basename(self.exe)} in {self.tag} ({self.arch})"
 
-    def command(
-        self, yaml_path, grid_only=False, control=None, stamp=None, mount=None
-    ):
-        """``(argv, cwd, name)`` for one solve of *yaml_path*.
+    def command(self, yaml_path, mode=FULL, control=None, mount=None, cell_range=None):
+        """``(argv, cwd, name)`` for one solve of *yaml_path*, doing ``mode``
+        (:func:`flags`).
 
         ``name`` is the container's, or None for a native run -- it is what a
         kill needs, and only one of the two kinds has one.
@@ -92,16 +110,14 @@ class Launcher:
         """
         run_dir = os.path.dirname(os.path.abspath(str(yaml_path)))
         base = os.path.abspath(str(mount)) if mount else run_dir
-        args = []
-        if grid_only:
-            args.append("--grid-only")
+        args = flags(mode, cell_range)
         if control:
             args += ["--control", str(control)]
 
         if not self.docker:
             return [self.exe, str(yaml_path), *args], run_dir, None
 
-        name = container.runtime.container_name(product.NAME_KEY, stamp)
+        name = container.runtime.container_name(product.NAME_KEY)
         # The control file is the caller's path on the host; inside the
         # container it is under the mount like everything else in the run
         # directory. Translated here rather than by the caller, who does not
@@ -162,17 +178,25 @@ def in_container(status):
         )
     return Launcher(
         f"{container.cmd.SOLVER_DIR}/{build.filename(product.BINARY)}",
-        tag=container.image.tag(),
+        # Whichever image the probe settled on: this install's, or the one
+        # built from the recipe beside this board (container.recipe).
+        tag=status.image,
         arch=status.arch,
     )
 
 
-def prepare(explicit=None, kicad_version=None, engine="docker"):
+def prepare(explicit=None, kicad_version=None, engine="docker", project=None):
     """How the next run starts on this machine.
 
     ``explicit`` is a caller's own answer to "container or not" (a
     ``--docker`` / ``--no-docker`` flag), None when they did not say; the rest
     of the order is ``hostprefs``'.
+
+    ``project`` is the KiCad project folder this run is for. It changes nothing
+    unless that folder holds a recipe of its own, in which case the run goes
+    into the image built from it -- and a missing or edited one is a refusal
+    with the same shape as every other, rather than a quiet fall back to the
+    install's image.
 
     Raises :class:`LaunchError` when the container is asked for and is not
     ready, with the probe's own remedy in the message. **It does not fall back
@@ -186,7 +210,9 @@ def prepare(explicit=None, kicad_version=None, engine="docker"):
     if not hostprefs.use_docker(explicit):
         return native()
 
-    status = container.status(engine=engine, kicad_version=kicad_version)
+    status = container.status(
+        engine=engine, kicad_version=kicad_version, project=project
+    )
     if not status.ready:
         raise LaunchError(f"{status.detail}. {status.remedy}".strip(), status)
     return in_container(status)

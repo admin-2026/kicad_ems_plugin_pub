@@ -24,7 +24,7 @@ these methods and the sections don't change. It is also what a second wizard
 would reuse.
 """
 
-from ..sections.run import collect_run_params
+from ...emkit.gui.sections.run import collect_run_params
 
 
 class WizardHost:

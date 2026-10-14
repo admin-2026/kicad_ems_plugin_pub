@@ -198,7 +198,7 @@ def test_a_file_with_no_results_is_refused():
     scan_store.save(folder, _results(spec), spec)
     payload = json.loads((folder / scan_store.FILE).read_text(encoding="utf-8"))
     payload["results"] = []
-    assert "no scan results" in _refused(folder, **payload)
+    assert "no results" in _refused(folder, **payload)
 
 
 def test_a_candidate_without_geometry_is_refused():

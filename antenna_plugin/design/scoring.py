@@ -14,25 +14,24 @@ status (the worst of the measured ones). Each verdict carries display text that,
 for a warn or fail, shows the simulated value next to the desired one
 (``"8 (≥10) dB"``), so the table tells the whole story in place.
 
-Pure and free-standing -- stdlib only, no wx / pcbnew / applications -- so it
-stays unit-testable off KiCad and the ``applications`` package (which feeds it
-targets) can be deleted without touching it.
+Pure and free-standing -- stdlib and the core's verdict vocabulary only, no wx
+/ pcbnew / applications -- so it stays unit-testable off KiCad and the
+``applications`` package (which feeds it targets) can be deleted without
+touching it.
 """
 
 import math
 from typing import NamedTuple, Optional
 
-# Verdict statuses. NONE is "not measured" (an em dash, no glyph) -- distinct
-# from a measured-but-bad FAIL, and left out of the overall roll-up.
-PASS, WARN, FAIL, NONE = "pass", "warn", "fail", "none"
+from ..emkit import verdicts
+from ..emkit.verdicts import FAIL, GLYPH, NONE, PASS, WARN, Verdict  # noqa: F401
 
-_RANK = {NONE: -1, PASS: 0, WARN: 1, FAIL: 2}
-
-# The glyph shown before a verdict (none for NONE, i.e. "not judged"). One
-# source of truth for both the wx chooser and the HTML scan views, so they
-# never drift -- the views serialise it (scoring.serialize) rather than mapping
-# status to a glyph again in JS.
-GLYPH = {PASS: "✓", WARN: "⚠", FAIL: "✗", NONE: ""}
+# The statuses, the glyphs and the roll-up are the core's -- every flow built
+# here judges in the same vocabulary, and only the rules below are an
+# antenna's (``emkit/verdicts.py``). Re-exported rather than wrapped: this is
+# the module every caller on this side already asks for a status by name.
+_RANK = verdicts.RANK
+_text = verdicts.text
 
 # Warn bands: how far short of a target still counts as "close" (warn) rather
 # than fail. Return loss in dB below target; bandwidth as a fraction of the
@@ -44,14 +43,6 @@ _RES_PASS_TOL = 0.02
 _RES_WARN_TOL = 0.05
 _IMP_PASS = 0.20
 _IMP_WARN = 0.50
-
-
-class Verdict(NamedTuple):
-    """One property's judgement: a status and the cell text to show for it
-    (the simulated value, plus the desired one when not a pass)."""
-
-    status: str
-    text: str
 
 
 class Target(NamedTuple):
@@ -89,21 +80,44 @@ def _vswr(gamma):
     return math.inf if gamma >= 1.0 else (1.0 + gamma) / (1.0 - gamma)
 
 
-def _text(status, sim, want):
-    """A verdict's cell text: just the simulated value on a pass, the desired
-    one alongside it (``"8 (≥10) dB"``) on a warn or fail so the shortfall is
-    visible in the table."""
-    if status in (WARN, FAIL) and want:
-        return f"{sim} ({want})"
-    return sim
-
-
 def resonance(result, target):
     """Does the candidate resonate where it should? In-band (or within a
-    tight f0 tolerance when there's no band) passes; just outside warns."""
+    tight f0 tolerance when there's no band) passes; just outside warns.
+
+    A dip that never reaches the match depth is reported as the frequency it
+    is at, said out loud to be unmatched, and never passed: it is a real
+    feature of the sweep and the reader needs to see where it is, but an
+    antenna that matches nowhere has not met its target anywhere either. That
+    wording is the whole point of the row -- printed bare, an unmatched dip
+    reads as a resonance the antenna does not have.
+
+    No dip at all says that instead of showing a dash: a dash is what an
+    unmeasured property looks like, and "this sweep resonates nowhere" is a
+    measurement, not a gap. Which of the two a row is comes from whether
+    anything read its S11 -- the unsimulated row the chooser shows beside the
+    scanned ones, and a candidate that failed to solve, have neither number
+    and keep their dash.
+    """
     fr = result.get("f_res_ghz")
-    if fr is None:  # no resonance located in the sweep
-        return Verdict(NONE, "—")
+    if fr is None:
+        # Either no dip in the sweep (or one at its very edge), or no sweep.
+        measured = result.get("s11_db") is not None
+        return Verdict(NONE, "none in sweep" if measured else "—")
+    status, want = _where(fr, target)
+    if result.get("f_res_matched"):
+        return Verdict(status, _text(status, f"{fr:g} GHz", want), fr, "GHz")
+    # Unmatched: a pass is not available to a dip that never reaches the match
+    # depth, wherever it sits, so the best this row can say is "close, but".
+    status = max(status, WARN, key=_RANK.get)
+    return Verdict(
+        status, _text(status, f"{fr:g} GHz unmatched", want), fr, "GHz"
+    )
+
+
+def _where(fr, target):
+    """How a resonance at ``fr`` stands against where the target wanted one,
+    as ``(status, desired text)`` -- in the band (or within a tight f0
+    tolerance when there is no band) passes, one bandwidth out warns."""
     if target.band_ghz:
         lo, hi = target.band_ghz
         margin = hi - lo  # one bandwidth of slack -> warn
@@ -114,12 +128,10 @@ def resonance(result, target):
             if lo - margin <= fr <= hi + margin
             else FAIL
         )
-        want = f"{lo:g}–{hi:g}"
-    else:
-        d = abs(fr - target.f0_ghz) / target.f0_ghz
-        status = PASS if d <= _RES_PASS_TOL else WARN if d <= _RES_WARN_TOL else FAIL
-        want = f"~{target.f0_ghz:g}"
-    return Verdict(status, _text(status, f"{fr:g} GHz", f"{want} GHz"))
+        return status, f"{lo:g}–{hi:g} GHz"
+    d = abs(fr - target.f0_ghz) / target.f0_ghz
+    status = PASS if d <= _RES_PASS_TOL else WARN if d <= _RES_WARN_TOL else FAIL
+    return status, f"~{target.f0_ghz:g} GHz"
 
 
 def _match_status(s11_db, target):
@@ -147,7 +159,7 @@ def return_loss(result, target):
         return Verdict(NONE, "—")
     status = _match_status(s11, target)
     want = "" if target.return_loss_db is None else f"≥{target.return_loss_db:g}"
-    return Verdict(status, _text(status, f"{-s11:g} dB", want))
+    return Verdict(status, _text(status, f"{-s11:g} dB", want), -s11, "dB")
 
 
 def vswr(result, target):
@@ -160,7 +172,7 @@ def vswr(result, target):
     v = _vswr(10.0 ** (s11 / 20.0))
     sim = "∞" if math.isinf(v) else f"{v:.2f}"
     want = "" if target.vswr is None else f"≤{target.vswr:.2f}"
-    return Verdict(status, _text(status, sim, want))
+    return Verdict(status, _text(status, sim, want), None if math.isinf(v) else v)
 
 
 def bandwidth(result, target):
@@ -177,15 +189,18 @@ def bandwidth(result, target):
 
     ``None`` -- the dip never reaches that depth -- stays "shown, not judged".
     A target that strict is failed on the Return loss row above, which is where
-    the shortfall is a number rather than an absence."""
+    the shortfall is a number rather than an absence. It is said as "none"
+    rather than as a dash, for the reason :func:`resonance` says it: a run that
+    was measured and held no band at all is not a run nobody measured."""
     bw = result.get("bw_mhz")
     if bw is None:
-        return Verdict(NONE, "—")
+        measured = result.get("s11_db") is not None
+        return Verdict(NONE, "none at that depth" if measured else "—")
     req = target.required_bw_mhz
     if req is None:
-        return Verdict(NONE, f"{bw:g} MHz")
+        return Verdict(NONE, f"{bw:g} MHz", bw, "MHz")
     status = PASS if bw >= req else WARN if bw >= req * _BW_WARN_FRAC else FAIL
-    return Verdict(status, _text(status, f"{bw:g} MHz", f"≥{req:g}"))
+    return Verdict(status, _text(status, f"{bw:g} MHz", f"≥{req:g}"), bw, "MHz")
 
 
 def impedance(result, target):
@@ -198,10 +213,10 @@ def impedance(result, target):
     z0 = target.impedance_ohm
     sim = f"{r:.0f}{x:+.0f}j Ω"
     if not z0:  # no desired impedance -> not judged
-        return Verdict(NONE, sim)
+        return Verdict(NONE, sim, [r, x], "Ω")
     d = math.hypot(r - z0, x) / z0
     status = PASS if d <= _IMP_PASS else WARN if d <= _IMP_WARN else FAIL
-    return Verdict(status, _text(status, sim, f"~{z0:g} Ω"))
+    return Verdict(status, _text(status, sim, f"~{z0:g} Ω"), [r, x], "Ω")
 
 
 # The properties a candidate is judged on, in table order: (key, display
@@ -230,10 +245,9 @@ def evaluate(result, target):
     property (``resonance``/``return_loss``/``vswr``/``bandwidth``/
     ``impedance``) plus ``overall`` -- the worst measured status (PASS when all
     measured pass, NONE when nothing could be measured)."""
-    verdicts = {key: fn(result, target) for key, _label, fn in PROPERTIES}
-    measured = [v.status for v in verdicts.values() if v.status is not NONE]
-    verdicts["overall"] = max(measured, key=_RANK.get) if measured else NONE
-    return verdicts
+    judged = {key: fn(result, target) for key, _label, fn in PROPERTIES}
+    judged["overall"] = verdicts.worst(v.status for v in judged.values())
+    return judged
 
 
 def target_from_spec(spec):
@@ -282,19 +296,13 @@ def serialize(result, target):
     columns over one target -- shows it; the scan table, where every row is
     already known to be against one target, ignores it.
     """
-    verdicts = evaluate(result, target)
-    return {
-        "overall": verdicts["overall"],
-        "overall_glyph": GLYPH[verdicts["overall"]],
-        "props": [
-            {
-                "key": key,
-                "label": label,
-                "status": verdicts[key].status,
-                "glyph": GLYPH[verdicts[key].status],
-                "text": verdicts[key].text,
-                "at": f"{target.f0_ghz:g} GHz" if key in _AT_F0 else "",
-            }
-            for key, label, _fn in PROPERTIES
-        ],
-    }
+    judged = evaluate(result, target)
+    return verdicts.serialize(
+        (
+            key,
+            label,
+            judged[key],
+            f"{target.f0_ghz:g} GHz" if key in _AT_F0 else "",
+        )
+        for key, label, _fn in PROPERTIES
+    )

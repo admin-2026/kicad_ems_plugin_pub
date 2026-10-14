@@ -1,0 +1,38 @@
+{
+  "$schema": "https://go.kicad.org/pcm/schemas/v1",
+  "packages": [
+    {
+      "name": "Antenna Designer",
+      "description": "Design and simulate PCB antennas without leaving pcbnew: a bundled FDTD solver, plus wizards for common antenna topologies.",
+      "description_full": "Antenna Designer adds one button to the pcbnew toolbar.\n\nEM simulation of the board you have open: a bundled FDTD solver meshes your real copper, stackup and drills, and reports the antenna's radiation pattern and impedance (S11).\n\nDesign wizards for common topologies -- an L-shaped monopole and a meandered inverted-F. Mark the area the antenna may use, sweep its dimensions, and the plugin simulates the candidates and ranks them by S11 at your target frequency.\n\nLicensing: the plugin's Python source is MIT. The simulator binary bundled with it is proprietary and free for NON-COMMERCIAL USE ONLY -- personal, educational and research work, including the simulation results it produces. Designing a product you sell with it needs a separate commercial licence; ask through the project's repository or chat. Full terms in LICENSE-solver.txt inside the package.",
+      "identifier": "com.github.admin-2026.kicad-ems-plugin-pub",
+      "type": "plugin",
+      "author": {
+        "name": "admin-2026",
+        "contact": {
+          "web": "https://github.com/admin-2026/kicad_ems_plugin_pub"
+        }
+      },
+      "license": "MIT",
+      "resources": {
+        "homepage": "https://github.com/admin-2026/kicad_ems_plugin_pub"
+      },
+      "versions": [
+        {
+          "version": "0.3.0",
+          "status": "stable",
+          "kicad_version": "9.0",
+          "platforms": [
+            "linux",
+            "macos",
+            "windows"
+          ],
+          "download_url": "https://raw.githubusercontent.com/admin-2026/kicad_ems_plugin_pub/main/dist/AntennaDesigner-0.3.0-pcm.zip",
+          "download_sha256": "92a897ebd1b72acad472f704a8d160cfb3249660a4c75b9795c0f1ae114aff1f",
+          "download_size": 8095700,
+          "install_size": 16481397
+        }
+      ]
+    }
+  ]
+}

@@ -1,13 +1,34 @@
 """DockerSection: the About page's container box.
 
-One tick and two buttons over ``sim.container`` and ``emkit.hostprefs`` -- the
-same five things the command line's ``docker`` verb offers, through the same
+One tick and three buttons over ``sim.container`` and ``emkit.hostprefs`` --
+the same things the command line's ``docker`` verb offers, through the same
 modules, so neither frontend has words of its own for "Docker isn't running".
 
 **Build and Rebuild are one button**, because they are one thing to do and the
 probe already knows which: with no image for this release there is nothing to
 delete first, and with one there always is. Two buttons meant the user picking
-what the last probe had just worked out, and one of them was always wrong.
+what the last probe had just worked out, and one of them was always wrong. The
+same button also builds *both* images where a project has a recipe of its own
+and neither is there yet -- "make the image this board runs in right" is one
+job however many steps it takes (``_plan``).
+
+**The third button switches this board to a container of its own** -- which it
+does by copying the recipe into the project (sim.container.recipe), that file's
+presence being the whole of the opt-in. It is labelled by what it is *for*
+rather than by the file operation it performs, since "copy a Dockerfile" is an
+answer to a question the user has not asked yet. Once the file is there it has
+nothing left to do, so it says so and greys: a second press could only overwrite
+the file the first one wrote, which after an hour's editing is the one thing it
+must not offer. Greyed with ``widgets.enable`` rather than
+``Enable(False)``, like everything else here, because a wx-disabled control on
+macOS swallows the mouse wheel over it -- and the box does not open the file in
+an editor, because "which editor" is not a question a PCB plugin has any
+business answering.
+
+**One line names the recipe the image is built from** -- this board's own where
+the project has one, the install's otherwise. A label rather than a line in the
+log: it is the current answer to a question that changes when a board is opened,
+and a log can only ever hold the answer as it was.
 
 It sits on the About page for the reason the command-line box does: what it
 records is a fact about *this machine*, not about the board in front of you. A
@@ -86,19 +107,47 @@ class DockerSection(Section):
         "Tick to run solves in a container: the solver then sees one folder "
         "and no network."
     )
+    _COPY = "Use this project's own container"
+    _COPY_DONE = "Using this project's own container"
+    _COPY_TIP = (
+        "Switch this board to a container of its own: copies the recipe named "
+        "below into the project folder as {name}, for you to edit and build. "
+        "Every other board keeps using the install's"
+    )
+    _COPY_THERE = (
+        "This board already runs in its own container, built from the {name} "
+        "below — edit it and press Rebuild image"
+    )
+    _COPY_NO_BOARD = (
+        "Save the board first: a project's recipe lives in the folder the "
+        "board file is in"
+    )
     _WORKING = "Checking Docker…"
-    _RECIPE = "The image is built from {path} — edit it and press Rebuild image."
+    _RECIPE = "Built from {path} — edit it and press Rebuild image."
+    _PROJECT_RECIPE = "Built from this project's own {path}."
+    _COPIED = "✓ Copied the recipe to {path} — edit it, then press Build image."
+    _COPY_FAILED = "✗ could not copy the recipe: {error}"
     _BUILDING = "Building the image — this installs KiCad, so it takes minutes."
     _BUILT = "✓ Built {image}."
     _FAILED = "✗ The build failed. The last line was: {line}"
     _SAVE_FAILED = "✗ could not save the setting: {error}"
+
+    # The states a press of the build button *rebuilds* from -- the ones where
+    # an image is already there to delete. The rest either have no image
+    # (no_image, no_project_image) or are the engine itself failing, where a
+    # removal would fail exactly as the probe just did.
+    _HAVE_IMAGE = (
+        container.STALE,
+        container.KICAD_OLDER,
+        container.RECIPE_CHANGED,
+        container.READY,
+    )
 
     def __init__(self, page, body):
         super().__init__(page)
         self._status = None  # the last probe's answer
         self._busy = False
         self._done = None  # what to tell when a build somebody else asked for ends
-        self._recipe_said = False  # the log opens with where the Dockerfile is
         self._build(body)
 
     # --- construction ---------------------------------------------------------
@@ -118,11 +167,16 @@ class DockerSection(Section):
         )
         self.build_button = self.row_button(row, self._BUILD, self._on_build)
         set_tip(self.build_button, self._BUILD_TIP)
+        self.copy_button = self.row_button(row, self._COPY, self._on_copy)
         box.Add(row, 0, wx.EXPAND)
 
+        self._recipe_label = self.wrap_label(self.scroll, mute=True)
+        box.Add(self._recipe_label, 0, wx.EXPAND | wx.TOP, PAD)
         self._status_label = self.wrap_label(self.scroll, self._OFF, mute=True)
         box.Add(self._status_label, 0, wx.EXPAND | wx.TOP, PAD)
         self._show_preference()
+        self._show_copy()
+        self._show_recipe()
         self.add_to_body(body, box)
 
     # --- what the page calls --------------------------------------------------
@@ -136,26 +190,44 @@ class DockerSection(Section):
         *because* they are doing one of those things.
         """
         self._show_preference()
-        self._say_recipe()
+        self._show_copy()
+        self._show_recipe()
         if self._busy:
             return
         self._set_busy(True, self._WORKING)
-        run_async(self._probe)
+        run_async(lambda: self._probe(self._project()))
 
-    def _say_recipe(self):
-        """Open this page's log with the Dockerfile's path on this machine.
+    def _project(self):
+        """This board's KiCad project folder, or None off a saved board.
+
+        None is a real answer and not a failure: the About page opens with no
+        board as happily as with one, and a project with no folder cannot have
+        a recipe in it.
+        """
+        try:
+            from ..board import board_project_dir
+
+            return board_project_dir()
+        except Exception:
+            return None
+
+    def _show_recipe(self):
+        """Name the Dockerfile this board's image is built from.
 
         The guide can say what the file is *called* and cannot say where it is:
         it is a static page displayed out of the install tree, and the install
         tree is wherever KiCad put it -- a different answer per machine, per
-        KiCad version and per install route. This is the window's own answer,
-        printed once, in the one control on the page a path can be selected and
-        copied out of.
+        KiCad version and per install route. So the window answers, and answers
+        with whichever of the two files a run would use: a board whose project
+        keeps a recipe is built from that one.
         """
-        if self._recipe_said:
-            return
-        self._recipe_said = True
-        self.log(self._RECIPE.format(path=container.image.dockerfile()))
+        found = container.recipe.find(self._project())
+        text = (
+            self._PROJECT_RECIPE.format(path=found)
+            if found
+            else self._RECIPE.format(path=container.image.dockerfile())
+        )
+        self._recipe_label.SetLabel(text)
 
     # --- the guide ------------------------------------------------------------
     def _open_guide(self, event=None):
@@ -194,20 +266,61 @@ class DockerSection(Section):
         # this box is always greyed (memory: mac-disabled-scroll).
         enable(self.check, not forced)
 
+    # --- copying the recipe into the project ----------------------------------
+    def _on_copy(self, event=None):
+        """Write the install's Dockerfile into this board's project folder.
+
+        Never over an existing one: ``recipe.copy`` refuses, and the button is
+        greyed the moment there is one to refuse over. The two together are on
+        purpose -- the grey is the answer the user sees, and the refusal is
+        what keeps a file somebody spent an afternoon on from being lost to a
+        race between this window and their editor.
+        """
+        project = self._project()
+        if project is None:
+            return  # the button is greyed; this is belt and braces
+        try:
+            written = container.recipe.copy(project)
+        except OSError as exc:
+            self._say(self._COPY_FAILED.format(error=exc))
+            return
+        self._say(self._COPIED.format(path=written))
+        # This board now runs in an image nobody has built yet, which every
+        # banner in the window is about to be wrong about.
+        banner.recheck_container()
+        self.refresh()
+
+    def _show_copy(self):
+        """Offer the copy only where it would do something: a saved board, and
+        no recipe there yet. Once the file is there the button says so rather
+        than going on offering what it will refuse, and the tooltip carries the
+        rest of the reason -- a greyed button cannot say why by itself."""
+        project = self._project()
+        found = container.recipe.find(project)
+        offer = project is not None and found is None and not self._busy
+        enable(self.copy_button, offer)
+        self.copy_button.SetLabel(self._COPY_DONE if found else self._COPY)
+        name = container.recipe.filename()
+        if project is None:
+            tip = self._COPY_NO_BOARD
+        elif found is not None:
+            tip = self._COPY_THERE.format(name=name)
+        else:
+            tip = self._COPY_TIP.format(name=name)
+        set_tip(self.copy_button, tip)
+
     # --- the button -----------------------------------------------------------
     def _on_build(self, event=None):
         self.start_build(rebuild=self._has_image())
 
     def _has_image(self):
-        """Is there an image for this release to delete first? Every state past
-        NO_IMAGE has one; the states before it are the engine itself failing,
-        where "build" is the honest offer -- a removal would fail the same way
-        the probe just did."""
-        return self._status is not None and self._status.state in (
-            container.STALE,
-            container.KICAD_OLDER,
-            container.READY,
-        )
+        """Is there an image for the state the probe reported to delete first?
+
+        The states with one are listed (``_HAVE_IMAGE``); the rest either have
+        no image yet or are the engine itself failing, where "build" is the
+        honest offer -- a removal would fail the same way the probe just did.
+        """
+        return self._status is not None and self._status.state in self._HAVE_IMAGE
 
     def _show_button(self):
         """Build or Rebuild, per the last probe. The label is the whole of the
@@ -236,21 +349,26 @@ class DockerSection(Section):
         self._done = on_done
         self._set_busy(True, self._BUILDING)
         self.log(self._BUILDING)
-        run_async(lambda: self._build_image(rebuild))
+        plan = self._plan()
+        run_async(lambda: self._build_image(rebuild, plan))
         return True
 
+    def _plan(self):
+        """Which images this press has to make right (container.build.plan)."""
+        return container.build.plan(self._status, self._project(), force=True)
+
     # --- the worker -----------------------------------------------------------
-    def _probe(self):
+    def _probe(self, project):
         """Worker: ask the engine where it stands. No widget is touched here."""
         try:
-            found = container.status(kicad_version=_kicad_version())
+            found = container.status(kicad_version=_kicad_version(), project=project)
         except Exception as exc:  # a probe must never take the page down
             found = container.Status(container.NO_DOCKER, str(exc), "")
         wx.CallAfter(self._probed, found)
 
-    def _build_image(self, rebuild):
-        """Worker: build (or rebuild) the image, printing its output into this
-        page's terminal as it arrives.
+    def _build_image(self, rebuild, plan):
+        """Worker: build (or rebuild) each image in *plan*, printing its output
+        into this page's terminal as it arrives.
 
         Into the log and not onto the status line: the output is thousands of
         lines, the line under the box holds one, and a build that is installing
@@ -264,10 +382,14 @@ class DockerSection(Section):
             lines.append(line)
             self.log(line)
 
+        ok = False
         try:
-            if rebuild:
-                container.image_remove(on_line=note)
-            ok = container.image_build(on_line=note)
+            for project in plan:
+                if rebuild:
+                    container.image_remove(on_line=note, project=project)
+                ok = container.image_build(on_line=note, project=project)
+                if not ok:
+                    break  # nothing built on top of a failure is worth having
         except Exception as exc:
             ok, lines = False, [str(exc)]
         wx.CallAfter(self._built, ok, lines[-1] if lines else "")
@@ -291,9 +413,18 @@ class DockerSection(Section):
             self._say(self._FAILED.format(line=last_line))
             self.log(self._FAILED.format(line=last_line))
             return
-        self._say(self._BUILT.format(image=container.image.tag()))
-        self.log(self._BUILT.format(image=container.image.tag()))
+        built = self._built_tag()
+        self._say(self._BUILT.format(image=built))
+        self.log(self._BUILT.format(image=built))
         self.refresh()  # and say what the engine makes of it now
+
+    def _built_tag(self):
+        """What the press just built: this board's project image where it has
+        one, and the install's otherwise."""
+        project = self._project()
+        if container.recipe.find(project) is not None:
+            return container.image.project_tag(project)
+        return container.image.tag()
 
     def _set_busy(self, busy, text=""):
         """The button off while something is running, and a word about what --
@@ -305,6 +436,7 @@ class DockerSection(Section):
         """
         self._busy = busy
         enable(self.build_button, not busy)
+        self._show_copy()  # which has its own reasons to stay grey
         if text:
             self._say(text)
 

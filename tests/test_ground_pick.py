@@ -1,4 +1,4 @@
-"""The Ground-layer pick: the Area box's second layer picker (no KiCad, no wx).
+"""The Area box's Ground-layer pick and its two Net pickers (no KiCad, no wx).
 
 A design that radiates against a plane rather than against the pour beside it
 (``AntennaDesign.needs_ground_plane`` -- the patch) grows one more control in
@@ -14,6 +14,13 @@ right, it never offers the layer the antenna is fed on, it survives a save --
 the section's, and the designer page's own trip to the settings file -- and the
 pick reaches the page every other reader asks.
 
+Beside each layer picker, on the same row, sits a **net** picker -- the other
+half of the same question, and one class for both rows (``area.NetPick``). The
+copper the wizard places on a layer is a pad on a face and filled zones between
+them (design/footprints.py); a pad's net is the board's to give, a zone's is
+nobody's until somebody picks one, so each row asks for a net exactly while its
+own layer is an inner one. Neither guesses a net from its name.
+
     python3 tests/test_ground_pick.py
 """
 
@@ -28,6 +35,7 @@ from bare_package import load, run_module_tests  # noqa: E402
 area = load("gui.sections.area")
 board_mod = load("emkit.gui.board")
 marker = load("emkit.gui.sections.marker")
+placement = load("design.placement")
 registry = load("design.registry")
 wizard_page = load("gui.pages.wizard")
 wx = wx_stub.wx
@@ -158,6 +166,95 @@ def test_a_surviving_pick_is_kept_when_the_list_is_rebuilt():
 
 
 # --------------------------------------------------------------------------- #
+# The nets that copper joins
+# --------------------------------------------------------------------------- #
+@contextlib.contextmanager
+def _nets(*names):
+    """Pretend the open board has these nets, for the Net pickers to offer."""
+    original = board_mod.board_net_names
+    board_mod.board_net_names = lambda: list(names)
+    try:
+        yield
+    finally:
+        board_mod.board_net_names = original
+
+
+@contextlib.contextmanager
+def _inner_plane():
+    """A patch whose plane is on an inner layer -- where the placement puts a
+    filled zone, and so the one case where its net is asked for."""
+    with _multilayer() as section:
+        section.ground_layer.SetStringSelection("In2_Cu")
+        section.ground_layer.fire("EVT_CHOICE")
+        yield section
+
+
+def test_a_net_is_offered_but_never_guessed():
+    # Every net on the board, behind the "no net" entry a fresh picker sits on:
+    # which net a piece of copper belongs to is not something to infer from a
+    # name, so unpicked means unpicked and the placement says so.
+    with _nets("GND", "ANT_FEED"), _inner_plane() as section:
+        choice = section.ground_net.choice
+        assert choice.GetStrings() == [area.NO_NET, "GND", "ANT_FEED"]
+        assert section.ground_net_name() == ""
+        choice.SetStringSelection("GND")
+        assert section.ground_net_name() == "GND"
+
+
+def test_only_a_design_with_a_plane_is_asked_for_a_ground_net():
+    for design in registry.DESIGNS:
+        section = _section(design)
+        wanted = design.needs_ground_plane
+        assert (section.ground_net is not None) is wanted, design.key
+        assert section.ground_net_name() == "", design.key  # nothing picked yet
+
+
+def test_neither_row_asks_for_a_net_where_its_copper_is_a_pad():
+    """One rule, and both rows follow it. On a face the placement puts down a
+    pad -- the feed pad carrying the antenna, a pad the size of the area
+    carrying the plane -- and a pad's net is the board's to give, so there is
+    nothing here to ask. Between the faces KiCad draws no pad at all, the
+    copper is filled zones, and the question is the user's to answer."""
+    with _nets("GND", "ANT_FEED"), _multilayer() as section:
+        rows = (
+            (section.feed_net, section.feed_layer, "In1_Cu"),
+            (section.ground_net, section.ground_layer, "In2_Cu"),
+        )
+        for pick, layer, inner in rows:
+            # As placed, both layers are faces: no net row on either.
+            assert (pick.label.shown, pick.choice.shown) == (False, False)
+            pick.choice.SetStringSelection("GND")
+            assert pick.name() == ""  # a left-over pick is not an answer
+            layer.SetStringSelection(inner)
+            layer.fire("EVT_CHOICE")
+            assert (pick.label.shown, pick.choice.shown) == (True, True)
+            assert pick.name() == "GND"
+
+    # ...and moving back onto a face takes the question away again.
+    with _nets("GND"), _inner_plane() as section:
+        section.ground_layer.SetStringSelection("B_Cu")
+        section.ground_layer.fire("EVT_CHOICE")
+        assert section.ground_net.choice.shown is False
+        assert section.ground_net_name() == ""
+
+
+def test_a_net_made_since_the_page_was_built_turns_up_in_the_pickers():
+    # Nets are made in the schematic and the editor while the wizard is open,
+    # so the lists are read again whenever the page comes back to the board --
+    # keeping a pick the board still has.
+    with _nets("GND"), _inner_plane() as section:
+        section.ground_net.choice.SetStringSelection("GND")
+    with _nets("GND", "ANT_FEED"):
+        section.refresh_nets()
+        offered = section.ground_net.choice.GetStrings()
+        assert offered == [area.NO_NET, "GND", "ANT_FEED"]
+        assert section.ground_net_name() == "GND"
+    with _nets("VCC"):  # the board it was picked on is not this one
+        section.refresh_nets()
+        assert section.ground_net_name() == ""
+
+
+# --------------------------------------------------------------------------- #
 # Saving it
 # --------------------------------------------------------------------------- #
 def test_the_pick_is_saved_and_restored_beside_the_feed_picks():
@@ -251,6 +348,61 @@ def test_one_designer_s_pick_is_not_another_s():
             page, {"scan.other.ground_layer": "In2_Cu"}
         )
         assert page.area.ground_layer_name() == "B_Cu"  # its own default
+
+
+def test_the_nets_are_saved_and_read_back_beside_the_pick():
+    # Same story as the layer's, and for the same reason: the net pickers live
+    # on this page only, so this page claims their keys or the picks are gone
+    # on the next launch. In this designer's namespace, beside the rows.
+    with _nets("GND", "ANT_FEED"), _multilayer() as section:
+        section.feed_layer.SetStringSelection("In1_Cu")
+        section.feed_layer.fire("EVT_CHOICE")
+        section.ground_layer.SetStringSelection("In2_Cu")
+        section.ground_layer.fire("EVT_CHOICE")
+        section.feed_net.choice.SetStringSelection("ANT_FEED")
+        section.ground_net.choice.SetStringSelection("GND")
+
+        page = _settings(section)
+        data = wizard_page.DesignWizardPage.settings_snapshot(page)
+        assert data["scan.patch.feed_net"] == "ANT_FEED"
+        assert data["scan.patch.ground_net"] == "GND"
+
+        # The file holds the whole window, so the Feed layer (a form-wide key
+        # the simulate page writes) comes back with the designer's own.
+        fresh = _settings(_section(PATCH))
+        wizard_page.DesignWizardPage.settings_restore(
+            fresh, dict(data, feed_layer="In1_Cu")
+        )
+        assert fresh.area.feed_net_name() == "ANT_FEED"
+        assert fresh.area.ground_net_name() == "GND"
+
+
+def test_the_command_line_reads_the_keys_the_window_writes():
+    # The file is the seam between the two frontends, so the keys the page
+    # writes are the keys `design place` builds its net picks out of.
+    ctx = {"feed_layer": "In1_Cu", "ground_layer": "In2_Cu"}
+    saved = {"scan.patch.feed_net": "ANT_FEED", "scan.patch.ground_net": "GND"}
+    assert placement.form_nets(PATCH, saved, ctx) == {
+        "In1_Cu": "ANT_FEED",
+        "In2_Cu": "GND",
+    }
+    assert placement.form_nets(PATCH, {}, ctx) == {}  # netless, as it always was
+
+
+def test_an_unpicked_net_is_not_written_to_the_file():
+    # Nothing there to remember: a blank line in the file would read as a
+    # setting somebody made, and the copper lands netless either way.
+    with _nets("GND"), _multilayer() as section:
+        data = wizard_page.DesignWizardPage.settings_snapshot(_settings(section))
+        assert not [key for key in data if key.endswith("_net")]
+
+
+def test_a_net_the_board_has_not_got_leaves_the_pick_alone():
+    # A file written against another board: the saved name is not invented on
+    # this one (the net pickers offer what the board has, and nothing else).
+    with _nets("GND"), _inner_plane() as section:
+        section.restore({"ground_net": "VCC"})
+        assert section.ground_net_name() == ""
 
 
 def test_a_layer_the_board_has_not_got_leaves_the_pick_alone():

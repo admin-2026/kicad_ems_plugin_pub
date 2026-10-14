@@ -340,7 +340,7 @@ def groups_labelled(board, prefix):
 
     Starts-with rather than equals because KiCad draws a group's name on the
     canvas: the plugin's marker carries a caption after its identity
-    (area_marker.GROUP_NAME), so the name is a label the user reads and the
+    (area_marker.group_name), so the name is a label the user reads and the
     prefix is the part that means "this is ours". Rewording the caption then
     doesn't orphan every marker already on a board.
 
@@ -370,14 +370,16 @@ def group_items(group):
         items = list(group.GetItems())
     except Exception:
         return []
-    return sorted(items, key=_kiid_of)
+    return sorted(items, key=kiid)
 
 
-def _kiid_of(item):
-    """A board item's KIID as a string, for a stable sort. Through
-    ``AsString()`` where the binding offers it: ``str()`` on the KIID proxy
-    itself would be the proxy's own repr -- a fresh object, and so a fresh
-    address, every time GetItems() is called, which is the opposite of
+def kiid(item):
+    """A board item's KIID as a string -- a stable sort key here, and the
+    identity KiCad writes beside the item in the ``.kicad_pcb`` (``(uuid
+    ...)``), which is the one handle a caller can name an item by afterwards.
+    Through ``AsString()`` where the binding offers it: ``str()`` on the KIID
+    proxy itself would be the proxy's own repr -- a fresh object, and so a
+    fresh address, every time GetItems() is called, which is the opposite of
     stable."""
     uuid = getattr(item, "m_Uuid", None)
     as_string = getattr(uuid, "AsString", None)
@@ -388,6 +390,62 @@ def add_to_group(group, item):
     """Put ``item`` (already on the board) into ``group``."""
     group.AddItem(item)
     return item
+
+
+def adopt(group, item):
+    """Put ``item`` into ``group`` unless it is already in there -- the
+    idempotent ``add_to_group``, for a caller that redraws the same items over
+    and over and wants them held by one marker rather than scattered beside it
+    (the coupler designer's sketch, redrawn on every keystroke).
+
+    Membership is read off the group rather than off the item: a binding
+    without ``GetParentGroup`` would otherwise re-add the same footprint on
+    every redraw, and a group holding one item five times is a group KiCad
+    drags five times."""
+    if any(kiid(member) == kiid(item) for member in group_items(group)):
+        return item
+    return add_to_group(group, item)
+
+
+def release(item):
+    """Take ``item`` out of whatever group holds it, and answer whether one
+    did. What a caller does *before* dropping an item off the board: a group
+    holding an item the board no longer has is a dangling member, and the
+    plugin's own drawings (a preview redrawn and cleared) are exactly the
+    items that get dropped.
+
+    Quiet on a binding with no groups at all, and on an item in none: both
+    mean there is nothing holding it."""
+    getter = getattr(item, "GetParentGroup", None)
+    group = getter() if getter is not None else None
+    remove = getattr(group, "RemoveItem", None)
+    if remove is None:
+        return False
+    remove(item)
+    return True
+
+
+def detach_group(board, group):
+    """Take a whole group -- every member, then the group -- off ``board``,
+    unlinked and never freed (the way ``feed_marker._detach_footprint`` takes
+    a footprint off): for a command line asked to replace a marker it drew,
+    on a board file KiCad does not have open. The window never calls this; a
+    marker on the board there is the user's to delete."""
+    for item in list(group.GetItems()):
+        release(item)
+        board.Remove(item)
+        _orphan(item)
+    board.Remove(group)
+    _orphan(group)
+
+
+def _orphan(item):
+    """Leave a board item's C++ object to whoever still points at it rather
+    than to SWIG's collector (see ``detach_group``)."""
+    try:
+        item.thisown = False
+    except AttributeError:  # a binding that never handed ownership over
+        pass
 
 
 def group_position_mm(group):

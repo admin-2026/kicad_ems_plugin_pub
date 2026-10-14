@@ -56,6 +56,9 @@ class _Page:
     def log(self, text):
         self.logged.append(text)
 
+    def contribute(self, params):
+        pass  # a page with no run parameters of its own
+
     def relayout_footer(self):
         self.footers += 1
 
@@ -130,7 +133,7 @@ def _asking(rows=(BLOCKER,), board=(), fail=None):
     )
     asked = []
 
-    def machine():
+    def machine(project=None):
         asked.append("container")
         if fail is not None:
             raise RuntimeError(fail)
@@ -289,6 +292,24 @@ def test_a_docker_that_is_not_installed_gets_no_button():
         assert section._fix_action(_row(state)) is None, state
 
 
+def test_the_row_gains_its_button_when_the_page_that_owns_the_box_turns_up():
+    # The first refresh runs while the window is still being built: the simulate
+    # page exists, the About page (and so the Docker box) does not, so the row
+    # is drawn without its Build button. The rebuild-skipping state has to
+    # notice the button, or the row keeps the shape it was first drawn in for
+    # the life of the window.
+    page = _Page()
+    page.shell = _Shell([])  # mid-build: no pages yet
+    section = _Runs(page)
+    with _asking(rows=(_row(),)):
+        section.refresh()
+        assert section._state[0][-1] is None, "a button with no box behind it"
+        info = _Info()
+        page.shell._pages = [page, info]
+        section.refresh()
+        assert section._state[0][-1] == "Build image"
+
+
 def test_a_window_with_no_such_box_offers_nothing():
     # The banner asks what a page has rather than which page it is, so a
     # window arranged differently loses the button and keeps the row.
@@ -346,6 +367,109 @@ def test_a_probe_that_raises_hides_the_row_and_never_the_window():
     section.own = (simulate.Problem("area-overlap", "warn", "copper overlaps"),)
     with _asking(fail="docker exploded"):
         assert _messages(section) == ["copper overlaps"]
+
+
+# --------------------------------------------------------------------------- #
+# what waits for the button to be pressed
+# --------------------------------------------------------------------------- #
+PORTS = simulate.Problem("ports", "block", "no feed specified: place a feed marker")
+
+
+class _RunBox:
+    """Just what the pre-flight banner does to the Run section: gate it."""
+
+    def __init__(self):
+        self.blocked = None
+        self.status = []
+
+    def on_preflight(self, blocked):
+        self.blocked = blocked
+
+    def _set_status(self, text):
+        self.status.append(text)
+
+
+def _preflight_banner():
+    page = _Page()
+    page.run = _RunBox()
+    return banner.PreflightBanner(page)
+
+
+def test_the_marker_row_waits_until_a_run_is_asked_for():
+    # The window has just opened and the marker is placed from a box in it: a
+    # blocker on the first refresh is an error reported before the user could
+    # possibly have done anything about it. The other blockers are about the
+    # board and still show at once.
+    section = _preflight_banner()
+    with _asking(rows=(), board=(UNSAVED, PORTS)):
+        assert _messages(section) == [UNSAVED.message]
+
+
+def test_a_held_row_does_not_grey_the_run_button_either():
+    # Hiding the row while still gating the button would only move the
+    # complaint: a dead Run and nothing on screen saying why.
+    section = _preflight_banner()
+    with _asking(rows=(), board=(PORTS,)):
+        section.refresh()
+    assert section.page.run.blocked is False
+
+
+def test_pressing_run_is_what_reports_it():
+    # ...and it is reported by the same refresh the run reads to decide whether
+    # to start, so the row and the refusal are one answer.
+    section = _preflight_banner()
+    section.asked_to_run()
+    with _asking(rows=(), board=(PORTS,)):
+        assert _messages(section) == [PORTS.message]
+    assert section.page.run.blocked is True
+
+
+def test_it_stays_reported_from_then_on():
+    # An unmarked board keeps the row and the greyed button; it clears when
+    # the marker is placed, like every other row, and not before.
+    section = _preflight_banner()
+    section.asked_to_run()
+    with _asking(rows=(), board=(PORTS,)):
+        section.refresh()
+        assert _messages(section) == [PORTS.message]
+
+
+# --------------------------------------------------------------------------- #
+# the rows themselves
+# --------------------------------------------------------------------------- #
+LONG = simulate.Problem(
+    "stackup-substrate",
+    "block",
+    "the board stackup names no substrate material: set one in Board Setup > "
+    "Physical Stackup, or pick one in the Materials section",
+)
+
+
+def _sized(width):
+    """A banner whose strip is ``width`` px wide, with the long row on it."""
+    section = _Runs(_Page())
+    section.panel._size = wx.Size(width, 40)
+    with _asking(rows=(), board=(LONG,)):
+        section.refresh()
+    return section
+
+
+def test_a_long_message_wraps_to_what_its_buttons_leave_it():
+    # A row is a sentence -- what is wrong and what to do about it -- so it
+    # grows downwards; ellipsized to one line it showed only the first half.
+    section = _sized(600)
+    assert len(section._labels) == 1
+    assert 120 <= section._labels[0]._wrap_w < 600
+
+
+def test_a_narrower_strip_re_wraps_them_and_asks_the_page_for_the_height():
+    # More lines is more height, which only the page can hand the strip.
+    section = _sized(600)
+    before = section.page.footers
+    section.panel._size = wx.Size(300, 40)
+    section.panel.fire("EVT_SIZE")
+    assert all(label._wrap_w < 300 for label in section._labels)
+    assert section.page.footers > before
 
 
 if __name__ == "__main__":

@@ -1,68 +1,45 @@
-"""The wizard's Results box: this board's last scan, as one page per view.
+"""The wizard's Results box: this board's scans, one entry per scan.
 
-The shape -- a titled box of view buttons over a status line that says why a
-view is not there yet -- is the core's ``ResultsSection``; what is here is the
-one view only a design wizard has.
+The shape -- a row of view buttons over a status line that says why a view is
+not there yet, each button asking which scan when there is more than one -- is
+the core's ``PassResultsSection``, which both products' designers share. What is
+here is what this one is called.
+
+A scan is a folder of runs, and what it leaves beside them is a manifest naming
+every candidate (design.scan_views): picking a scan opens that manifest, where
+the viewer's own run switcher steps through the whole sweep in one page -- which
+is what a scan is for. Every scan this board has run stays in the list, so one
+from weeks ago is read back the same way as this morning's.
+
+Both of this flow's pages carry that switcher, so either view can be opened over
+the whole set -- except after a grid-only pass (Generate grids), which writes
+the grid manifest alone and removes the report's: the report button then says
+there is none rather than opening the previous scan's data under freshly meshed
+candidates.
 """
 
 from ...emkit.gui import viewers
-from ...emkit.gui.sections.results import ResultsSection, _kind_of
+from ...emkit.gui.sections.results import PassResultsSection
+from ...emkit.sim import simulate
 
 
-class ScanResultsSection(ResultsSection):
-    """The wizard's Results box: this board's last scan, as one page per view.
-
-    A scan is a folder of runs, and what it leaves beside them is a manifest
-    naming every candidate (design.scan_views). The viewer opened on one shows
-    a run switcher over the whole sweep, so a single page covers the scan --
-    there is nothing archived, because the candidates' dumps stay where the
-    scan put them. The report shares the results window with a run's pages; the
-    grids get their own, so a finished scan can show both at once.
-
-    A grid-only pass (Generate grids) writes the grid manifest alone and
-    removes the report's, so after one the report button says there is none
-    rather than opening the previous scan's data under freshly meshed
-    candidates.
-    """
-
+class ScanResultsSection(PassResultsSection):
     _TITLE = "Scan results"
     _NOTE = (
-        "This board's last scan — every candidate in one page, stepped "
-        "through from the run list."
+        "Every scan this board kept — the whole sweep in one page, stepped "
+        "through from the viewer's own run list."
     )
-    _TIP = "Open the {key} view of this board's last scan"
+    _TIP = "Open the scan's {key}"
     _MISSING = "No scan {key} yet — run a scan first."
 
-    # The keys are design.scan_views kinds (its MANIFEST_FILES names each).
+    # The keys are simulate's own kinds; the report shares the results window
+    # with a run's pages, and the grids get their own so a finished scan can
+    # show both at once.
     _VIEWS = (
-        ("Show scan report", "report", "Scan — report", viewers.RESULTS),
-        ("Show scan grids", "grid", "Scan — grid views", viewers.SCAN_GRID),
+        ("Show report", simulate.REPORT, "Scan — report", viewers.RESULTS),
+        ("Show grid", simulate.GRID, "Scan — grid views", viewers.SCAN_GRID),
     )
 
-    def _locate(self, board, key):
-        """This *design's* scan folder (each topology scans into its own, so
-        one wizard's results never shadow another's). The view keys are
-        scan_views' own kinds, so its MANIFEST_FILES names the manifest to
-        open -- missing when the last pass didn't write that view (a grid-only
-        pass writes no report)."""
-        from ...design import scan_views
-        from ...emkit.sim import simulate
-
-        path = (
-            simulate.scan_dir(board, self.page.design.key)
-            / scan_views.MANIFEST_FILES[key]
-        )
-        return path if path.is_file() else None
-
-    def _url(self, path):
-        """The viewer page for a scan manifest: the same report/grid page a
-        single run opens, pointed at several runs instead of one."""
-        from ...design import scan_views
-        from ...emkit.sim import simulate
-
-        return simulate.viewer_url(
-            self._sim_dir(),
-            _kind_of(path, scan_views.MANIFEST_FILES),
-            path,
-            simulate.SCAN,
-        )
+    # Both of this product's pages have a run switcher, so either view can be
+    # opened over the whole scan at once.
+    _MANIFESTS = (simulate.REPORT, simulate.GRID)

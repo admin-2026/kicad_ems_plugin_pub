@@ -84,6 +84,7 @@ class _Uses(ast.NodeVisitor):
 # source, and it should not need the class to be constructible to run.
 _INHERITED = {
     "format_usage",  # argparse.ArgumentParser (agent/cli.py's _Parser)
+    "_replace",  # typing.NamedTuple (a record moved onto the board)
 }
 
 

@@ -2,8 +2,8 @@
 
 The last tab, pinned to the foot of the sidebar: what this installation is made
 of, where the project lives, and what there is to read. First the project links
-(sections.LinksSection over emkit.links) — the source repository and the
-community chat — then the one thing the page asks *of* the reader
+(sections.LinksSection over emkit.links) — the website and the source
+repository — then the one thing the page asks *of* the reader
 (sections.FeedbackSection: report a bug, request a feature, and quote the
 versions below when doing it), then the bundled documentation
 (sections.GuidesSection: the settings reference, every knob of the window in

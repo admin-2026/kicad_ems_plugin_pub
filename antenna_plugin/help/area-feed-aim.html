@@ -1,0 +1,61 @@
+<!DOCTYPE html>
+<!-- Advisory guide for the "area-feed-aim" warning (markers.area_checks,
+     check 6). Styled by emkit/assets/palette.css + help_theme.css,
+     linked relative to this file: the help viewer loads the guide from the
+     install tree, where those sheets are siblings, so nothing is templated or
+     copied at display time. Keep it plain HTML -- no module scripts, no CDN,
+     no network. A stylesheet link resolves fine from a file:// page; ES-module
+     fetches are what the embedded WebView CORS-blocks (see simulate.localize). -->
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Antenna Designer help — Port marker does not match the area</title>
+<link rel="stylesheet" href="../emkit/assets/palette.css">
+<link rel="stylesheet" href="../emkit/assets/help_theme.css">
+</head>
+<body>
+<main class="doc">
+<h1>Port marker does not match the area</h1>
+<p class="lead">The board carries both markers, and they disagree. The
+<strong>area marker</strong> says where the antenna lives and which edge the
+feed enters through; the <strong>port marker</strong> is the arrow the run is
+actually driven at. The row above says whether it is the port's
+<em>position</em> that is off the feed edge or its <em>direction</em> that is
+aimed across the area instead of into it. This is a warning, not a blocker.</p>
+
+<h2>Why it matters</h2>
+<p>The two markers are placed separately and nothing keeps them together: move
+the area, place a second antenna, or aim an arrow by hand and the port can end
+up describing a feed that is not the one the area was drawn for.</p>
+<p>The direction half is the one worth reading twice. The solver drives a point
+and infers the trace <em>under</em> that point, and a run whose feed does not
+run along a grid axis simulates the <strong>whole board rotated</strong> to
+bring it back onto one. An arrow a few degrees out is that mechanism working; an
+arrow forty degrees out is the same mechanism answering, in full detail, for a
+board turned forty degrees away from the one you drew. Nothing downstream can
+tell the two apart, which is why it is said here.</p>
+
+<h2>How to fix it</h2>
+<ol>
+  <li>In the PCB editor, drag the port marker until its base sits <strong>on the
+      area's feed edge</strong>, where the area marker's own feed triangle
+      meets it.</li>
+  <li>Rotate it (<span class="path">R</span>) until its arrow points
+      <strong>straight into the area</strong>, the same way the area marker's
+      triangle points.</li>
+  <li>Or let the designer do both: placing a candidate puts the port on the feed
+      the geometry was solved to, so the two markers agree by construction.</li>
+</ol>
+
+<div class="note"><strong>Why it's only a warning:</strong> the area rectangle
+is where the antenna may go, not what is on the board. A board whose copper was
+drawn or imported by hand may legitimately be driven at a point the rectangle
+does not describe — and a board with no area marker at all is never asked this
+question.</div>
+
+<div class="note"><strong>The slack:</strong> a millimetre off the feed edge and
+five degrees off straight-in pass quietly. The designer places the port exactly;
+the slack is there for a marker dragged into place by hand.</div>
+</main>
+</body>
+</html>

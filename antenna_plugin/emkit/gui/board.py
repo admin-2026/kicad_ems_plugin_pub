@@ -4,6 +4,8 @@ Everything that reads the open board lives here, keeping the other gui
 modules (options, widgets, log, viewer) pcbnew-free.
 """
 
+import os
+
 import pcbnew
 
 
@@ -28,6 +30,26 @@ def board_info():
         }
     except Exception as exc:
         return {"ok": False, "error": str(exc)}
+
+
+def board_project_dir():
+    """The KiCad project folder of the open board, or None when there is no
+    board or it has never been saved.
+
+    Where the board file is, which is where a project keeps the things that
+    belong to it -- its ``simulation/`` folder, and the Dockerfile it may have
+    of its own (``sim.container.recipe``). None rather than
+    ``simulate.project_dir``'s temporary folder for an unsaved board: a recipe
+    in a temp directory is nothing anybody meant to write.
+    """
+    board = pcbnew.GetBoard()
+    if board is None:
+        return None
+    try:
+        name = board.GetFileName()
+    except Exception:
+        return None  # an odd binding costs the project image, not the window
+    return os.path.dirname(os.path.abspath(name)) if name else None
 
 
 def board_edge_span_mm():
@@ -67,6 +89,42 @@ def board_layer_names():
     except Exception:
         copper = ["F_Cu", "B_Cu"]
     return copper, max(1, len(copper) - 1)
+
+
+def copper_layer_id(board, name):
+    """The pcbnew layer id of copper layer ``name`` on ``board``, or None when
+    the board has no such layer enabled.
+
+    What a plugin needs before it can draw anything as metal: a preview of a
+    candidate goes on the foil it would be etched on, and a pick naming a layer
+    the board no longer carries has to be answerable without raising -- the
+    drawing then goes on the marker layer instead, where a sketch belongs."""
+    from ..sim import simulate
+
+    if board is None or not name:
+        return None
+    try:
+        for suffix, layer_id in simulate.copper_layers(board):
+            if suffix == name:
+                return layer_id
+    except Exception:
+        return None
+    return None
+
+
+def board_net_names():
+    """The open board's net names, sorted, without the no-net entry -- what a
+    picker offers when copper the plugin places has to be told which net it
+    belongs to. Empty with no board (or a binding that won't say), which leaves
+    such a picker with nothing but its "no net" entry."""
+    board = pcbnew.GetBoard()
+    if board is None:
+        return []
+    try:
+        names = [str(name) for name in board.GetNetsByName().keys()]
+    except Exception:
+        return []
+    return sorted(name for name in names if name)
 
 
 def make_material_selector(parent, on_change):

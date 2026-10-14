@@ -2,8 +2,9 @@
 
 Every data dump the solver writes ships a ``run`` series describing the
 *record its numbers were computed from* -- the steps taken, the equivalent
-simulated time (ns) against the planned length, the ring-down level reached,
-why the run ended, and which mid-run sample this is. That is what keeps an
+simulated time (ns) against the planned length, the ring-down level reached
+(or, for a continuous-wave drive, how steady the ports got), why the run
+ended, and which mid-run sample this is. That is what keeps an
 interrupted or sampled result honest: a report written from a 2 ns record must
 not read like a converged 20 ns one.
 
@@ -36,11 +37,12 @@ import re
 from pathlib import Path
 from typing import NamedTuple, Optional
 
-# The run series inside a data file. RunSeries.cpp emits it as a flat object
-# (no nested braces), which is what lets a plain regex lift it out of a file
-# that is JS, not JSON ("window.FDTD={s:{...}};" -- the outer object has
-# unquoted keys, so json.loads can't take the whole file).
-_RUN_RE = re.compile(r'"run"\s*:\s*(\{[^{}]*\})')
+# How a series (the run one here) is found inside a data file. The file is
+# JS, not JSON ("window.FDTD={s:{...}};" -- the outer object has unquoted keys,
+# so json.loads can't take the whole file), so the series is found by its key
+# and decoded from there to its own closing brace -- which may not be the
+# first one: a run of several excitations says which it got to,
+# "excitation":{"index":2,"of":4} (solver 1.40.0). See ``series``.
 
 
 class RunInfo(NamedTuple):
@@ -57,8 +59,12 @@ class RunInfo(NamedTuple):
     # nothing to peak-hold against before that, so it is "not measured yet",
     # not 0 dB.
     ring_down_db: Optional[float] = None
-    # "running" (a mid-run sample) | "fixed length" | "rung down" | "capped" |
-    # "interrupted".
+    # A continuous-wave (periodic) drive only: the last period-to-period change
+    # of the ports, in dB -- what "Auto" waits on for a CW run instead of the
+    # ring-down. None for a pulse, and until two periods are recorded.
+    steady_db: Optional[float] = None
+    # "running" (a mid-run sample) | "fixed length" | "rung down" |
+    # "steady state" | "capped" | "interrupted".
     stop: str = ""
     # True when the results don't cover a finished run: a mid-run sample or an
     # interrupted solve. A capped run is not partial -- it ran its full
@@ -93,7 +99,9 @@ class RunInfo(NamedTuple):
                 )
             else:
                 parts.append(f"{self.time_ns:.2f} ns simulated")
-        if self.ring_down_db is not None:
+        if self.steady_db is not None:
+            parts.append(f"steady {self.steady_db:.1f} dB")
+        elif self.ring_down_db is not None:
             parts.append(f"ring-down {self.ring_down_db:.1f} dB")
         elif self.time_ns is not None:
             parts.append("ring-down not measured yet")
@@ -125,16 +133,27 @@ class RunInfo(NamedTuple):
         return span
 
 
+def series(text, key):
+    """The ``key`` series of a solver dump's ``text`` (the ``.js`` assignment
+    or the bare ``.json``) as a dict, or None when it has none -- found by its
+    key and decoded to its own closing brace (the comment above ``RunInfo``).
+    Every reader of one series in a dump goes through here."""
+    m = re.search(rf'"{re.escape(key)}"\s*:\s*(?=\{{)', text or "")
+    if not m:
+        return None
+    try:
+        d, _end = json.JSONDecoder().raw_decode(text, m.end())
+    except ValueError:
+        return None
+    return d if isinstance(d, dict) else None
+
+
 def parse(text):
     """The :class:`RunInfo` in a solver data file's ``text`` (the ``.js``
     assignment or the bare ``.json`` dump), or None when it carries no ``run``
     series, e.g. a file that isn't a solver data file at all."""
-    m = _RUN_RE.search(text or "")
-    if not m:
-        return None
-    try:
-        d = json.loads(m.group(1))
-    except ValueError:
+    d = series(text, "run")
+    if d is None:
         return None
     return RunInfo(
         steps=_int(d, "steps"),
@@ -143,6 +162,7 @@ def parse(text):
         planned_time_ns=_float(d, "plannedTimeNs"),
         dt_ps=_float(d, "dtPs"),
         ring_down_db=_float(d, "ringDownDb"),
+        steady_db=_float(d, "steadyDb"),
         stop=str(d.get("stop") or ""),
         partial=bool(d.get("partial")),
         sample=_int(d, "sample") or 0,

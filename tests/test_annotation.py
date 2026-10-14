@@ -143,7 +143,7 @@ def test_a_knob_without_a_value_is_refused_not_recorded():
 def test_the_generated_footprint_carries_the_record():
     for design in registry.DESIGNS:
         values = design.default_values(F0)
-        text = footprints.sexpr(design, _default_geo(design), values, F0)
+        text = footprints.sexpr(design, _default_geo(design), values, F0, "F_Cu")
         fab = _fab_lines(text)
         assert len(fab) == len(annotation.record(design, values, F0)), design.key
         assert all(f'(layer "{annotation.LAYER}")' in line for line in fab), design.key
@@ -172,7 +172,7 @@ def test_the_lines_stack_below_the_footprints_own_text():
 def test_the_record_reads_back_as_the_values_it_was_written_from():
     for design in registry.DESIGNS:
         values = design.default_values(F0)
-        text = footprints.sexpr(design, _default_geo(design), values, F0)
+        text = footprints.sexpr(design, _default_geo(design), values, F0, "F_Cu")
         read = annotation.read(text)
         assert read.design == design.key and registry.by_key(read.design) is design
         assert read.plugin_version == versions.plugin_version(), design.key
@@ -205,7 +205,7 @@ def test_a_footprint_that_is_not_ours_has_no_record():
 def test_a_damaged_record_is_a_complaint_not_a_guess():
     design = registry.DESIGNS[0]
     text = footprints.sexpr(
-        design, _default_geo(design), design.default_values(F0), F0
+        design, _default_geo(design), design.default_values(F0), F0, "F_Cu"
     ).replace("f0_ghz=2.45", "f0_ghz=about 2.45")
     try:
         annotation.read(text)

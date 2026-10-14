@@ -19,6 +19,10 @@ The commands, and why each exists::
                                                then a build).
     docker run ... <exe> <args>                one solve.
     docker exec -it <name> <shell>             a look inside a live one.
+    docker run -it --name <name> ... bash      a project's kept shell (below)
+    docker start -ai <name>                    ...back into it once it stopped
+    docker container inspect <name>            is it there, running, and from
+                                               which image?
     docker kill <name>                         end it now.
 
 **Why the run command looks the way it does**, since every flag on it is load
@@ -143,6 +147,47 @@ def shell_argv(name, engine="docker"):
     return [engine, "exec", "-it", name, SHELL]
 
 
+def workbench_argv(tag, name, work_dir, user=None, engine="docker"):
+    """A person's shell in a new container *name*, kept after it exits.
+
+    Everything a solve's run is not: no ``--rm`` (the container is the user's
+    to come back to with :func:`start_argv`, and whatever they installed in it
+    by hand is still there), and the default network -- an agent CLI installed
+    by the project's recipe has to reach its model. Still only the project
+    folder mounted, at :data:`WORK_DIR`, which is also HOME in the image.
+    """
+    argv = [engine, "run", "-it", "--init", "--name", name]
+    if user:
+        argv += ["--user", user]
+    return argv + mount(work_dir, WORK_DIR) + ["-w", WORK_DIR, tag, SHELL]
+
+
+def start_argv(name, engine="docker"):
+    """Start the stopped container *name* again, attached to this terminal."""
+    return [engine, "start", "-ai", name]
+
+
+# What a kept container is asked about itself: running or not, and the image ID
+# it was made from -- one inspect, and its exit status says whether it exists.
+CONTAINER_FORMAT = "{{.State.Running}} {{.Image}}"
+
+
+def container_inspect_argv(name, engine="docker"):
+    """Ask whether the container *name* exists, runs, and which image it is."""
+    return [engine, "container", "inspect", name, "--format", CONTAINER_FORMAT]
+
+
+def image_id_argv(tag, engine="docker"):
+    """Ask for the ID of the image *tag* -- what a kept container is compared
+    with to tell whether it predates a rebuild."""
+    return [engine, "image", "inspect", tag, "--format", "{{.Id}}"]
+
+
+def remove_container_argv(name, engine="docker"):
+    """Delete the container *name*, stopped or not."""
+    return [engine, "rm", "-f", name]
+
+
 def mount(source, target, read_only=False):
     """One ``-v`` pair, as the two arguments it takes."""
     spec = f"{source}:{target}"
@@ -159,7 +204,6 @@ def run_argv(
     name=None,
     user=None,
     engine="docker",
-    interactive=False,
 ):
     """One container run: the solver *exe* (a path *inside* the container) with
     *args*, over the two mounts.
@@ -174,13 +218,8 @@ def run_argv(
     mount is the config's own folder. A scan mounts the folder *above* its
     candidates (their configs reach up to the shared gerbers), so the cwd is
     the candidate's directory under the mount.
-
-    ``interactive`` swaps ``--rm`` for an attached terminal -- what a person
-    asking for a shell wants, and never what a run wants.
     """
     argv = [engine, "run", "--rm", "--init", "--network", "none"]
-    if interactive:
-        argv += ["-it"]
     if name:
         argv += ["--name", name]
     if user:

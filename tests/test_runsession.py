@@ -60,9 +60,15 @@ def _scripted(lines, proc=None):
     calls = []
 
     def runner(
-        exe, yaml_path, grid_only=False, on_line=None, on_proc=None, control=None
+        exe,
+        yaml_path,
+        mode="full",
+        on_line=None,
+        on_proc=None,
+        control=None,
+        cell_range=None,
     ):
-        calls.append((exe, yaml_path, grid_only, control))
+        calls.append((exe, yaml_path, mode, control))
         if on_proc:
             on_proc(proc or FakeProc())
         for line in lines:
@@ -85,7 +91,7 @@ def test_every_line_is_forwarded_in_order():
     s, logged, _out, calls = _session(["  step 1000 / 33856", _WROTE, "done"])
     assert s.run("monopole", _YAML) is True
     assert logged == ["  step 1000 / 33856", _WROTE, "done"]
-    assert calls == [("monopole", _YAML, False, _CTL)]
+    assert calls == [("monopole", _YAML, "full", _CTL)]
 
 
 def test_a_final_set_of_outputs_is_reported():
@@ -114,8 +120,8 @@ def test_indented_markers_still_count():
 
 def test_the_grid_pass_writes_nothing():
     s, _log, outputs, calls = _session(["Wrote pcb_grid.html"])
-    s.run("monopole", _YAML, grid_only=True)
-    assert outputs == [] and calls[0][2] is True
+    s.run("monopole", _YAML, "grid")
+    assert outputs == [] and calls[0][2] == "grid"
 
 
 def test_a_stale_control_file_is_cleared_before_launch():

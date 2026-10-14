@@ -41,7 +41,7 @@ name.
 they repeat. This is the one module of the window that reaches across to the
 other frontend, and the seam is worth more than the six lines: nothing under
 ``agent/`` is loaded because a toolbar button was pressed, only because this
-box was drawn or ticked (dev_docs/frontend-lazy-loading.md).
+box was drawn or ticked (docs/frontend-lazy-loading.md).
 """
 
 import os
@@ -49,7 +49,7 @@ import threading
 
 import wx
 
-from ..theme import PAD
+from ..theme import PAD, italic
 from ..widgets import set_tip
 from .base import Section
 from .guides import open_guide
@@ -107,6 +107,17 @@ class CliSection(Section):
     # name once a shell can find it, the whole path until then -- so the line is
     # never a command that would fail if it were copied.
     _EXAMPLE = "    {command} versions"
+    # The command line run inside a container rather than on this machine: its
+    # own label, not muted, because it is a second thing to do with the
+    # shortcut rather than more bookkeeping about the first -- and a separate
+    # thing from the Docker box's tick, which is about where the *plugin's*
+    # solves run.
+    _DOCKER = (
+        "To work inside a Docker container instead — this command line, KiCad "
+        "and the solver, with the project folder — run this in the project's "
+        "folder:"
+    )
+    _DOCKER_EXAMPLE = "    {command} docker"
     # The last line: where it went, and who put it on PATH. It follows a line
     # that *is* a command, so it says up front that it is not one -- two
     # monospaced-looking paths under something you were just told to type read
@@ -157,6 +168,10 @@ class CliSection(Section):
 
         self._status_label = self.wrap_label(self.scroll, mute=True)
         box.Add(self._status_label, 0, wx.EXPAND | wx.TOP, PAD)
+        self._docker_label = self.wrap_label(self.scroll, self._DOCKER)
+        box.Add(self._docker_label, 0, wx.EXPAND | wx.TOP, PAD)
+        self._docker_command = italic(self.wrap_label(self.scroll))
+        box.Add(self._docker_command, 0, wx.EXPAND)
         self._say_where()
         self.add_to_body(body, box)
 
@@ -263,13 +278,16 @@ class CliSection(Section):
         saying."""
         from ...agent import shim
 
-        if not shim.installed():
-            lines = [self._OFF]
-        else:
-            lines = self._ready_lines()
+        installed = shim.installed()
+        lines = self._ready_lines() if installed else [self._OFF]
         if problem:
             lines.append(problem)
-        self._set_status("\n".join(lines))
+        # Only once there is a shortcut to type: before that the command fails.
+        command = self._DOCKER_EXAMPLE.format(command=self._command())
+        self._docker_command.SetLabel(command if installed else "")
+        self._docker_label.Show(installed)
+        self._docker_command.Show(installed)
+        self._set_status("\n".join(lines))  # ...which lays the form out again
 
     def _ready_lines(self):
         """The three lines of an installed shortcut: what can be done, the
@@ -285,19 +303,29 @@ class CliSection(Section):
         path = shim.path()
         folder = os.path.dirname(path)
         ours = userpath.installed(folder, shim.STEM)
-        short = ours or userpath.on_path(folder)
         if ours and not userpath.known_shell():
             detail = self._DETAIL_SHELL.format(
                 path=path, where=userpath.where(), folder=folder
             )
         elif ours:
             detail = self._DETAIL.format(path=path, where=userpath.where())
-        elif short:
+        elif userpath.on_path(folder):
             detail = self._DETAIL_ALREADY.format(path=path)
         else:
             detail = self._DETAIL_NONE.format(path=path, folder=folder)
         return [
             self._READY,
-            self._EXAMPLE.format(command=shim.STEM if short else path),
+            self._EXAMPLE.format(command=self._command()),
             self._DETAIL_PREFIX + detail,
         ]
+
+    def _command(self):
+        """The shortcut as it can be typed right now: the bare name once a
+        shell can find it, the whole path until then -- so a line shown here is
+        never a command that would fail if it were copied."""
+        from ...agent import shim, userpath
+
+        path = shim.path()
+        folder = os.path.dirname(path)
+        short = userpath.installed(folder, shim.STEM) or userpath.on_path(folder)
+        return shim.STEM if short else path

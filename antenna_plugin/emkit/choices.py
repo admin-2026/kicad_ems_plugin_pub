@@ -22,10 +22,12 @@ second copy:
     <product>.runjob        contributes the product's own (``form_options``)
 
 Pure stdlib -- no wx, no pcbnew -- because the command line reads it on
-whatever Python the caller has (dev_docs/frontend-lazy-loading.md).
+whatever Python the caller has (docs/frontend-lazy-loading.md).
 """
 
 from typing import NamedTuple
+
+from .. import product
 
 
 class Choices(NamedTuple):
@@ -102,6 +104,73 @@ GROUND_CHECK = Choices(
 # them. A product's own are reached through its runjob (see ``pickers``).
 SHARED = (COPPER_MODEL, GROUND_CHECK)
 
+# What the wave animation records, and where -- the two halves of the `wave:`
+# line the config writes on a recorded port (config.ConfigWriter.wave_extra).
+# Drawn by the Simulate page's own Animation box in the Advanced pane, not by
+# the shared pane, so they are not in SHARED; each product says which pick a
+# fresh form starts on (product.WAVE_FIELD / WAVE_REGION).
+WAVE_FIELD = Choices(
+    key="wave_field",
+    label="Animation field",
+    what="Which field the wave animation shows.",
+    options=(
+        ("e", "|E|, the electric field's strength"),
+        ("ez", "E across the board, with its sign"),
+        ("ex", "E along x, with its sign"),
+        ("ey", "E along y, with its sign"),
+        ("h", "|H|, the magnetic field's strength"),
+        ("hx", "H along x, with its sign"),
+        ("hy", "H along y, with its sign"),
+        ("hz", "H across the board, with its sign"),
+    ),
+    default=product.WAVE_FIELD,
+)
+
+WAVE_REGION = Choices(
+    key="wave_region",
+    label="Animation region",
+    what="Where the wave animation records the field.",
+    options=(
+        ("volume", "the whole space, board and air, in 3D"),
+        ("along", "a vertical cut through the feed"),
+        ("board", "a slice through the board (Animation layer)"),
+    ),
+    default=product.WAVE_REGION,
+)
+
+WAVE = (WAVE_FIELD, WAVE_REGION)
+
+# What drives a port's solve -- the `excitation:` line of a feed_ports entry
+# (config 20.5.0). Like the animation picks, a run page's own (Advanced >
+# Excitation): a designer's scan scores a band, which only the pulse measures,
+# so it is not in SHARED. One pick for an antenna's feed; a sweep picks one per
+# port (si's ``sparams.EXCITATION_KEY``) from these same values.
+EXCITATION = Choices(
+    key="excitation",
+    label="Excitation",
+    what=(
+        "What drives the port. A pulse measures the whole band and the run "
+        "ends when the ports ring down; a continuous wave measures the "
+        "analysis frequency alone and ends once the ports are steady."
+    ),
+    options=(
+        ("pulse", "broadband pulse, the whole band; ends at ring-down"),
+        ("cw", "continuous wave at the analysis frequency only; ends when steady"),
+    ),
+    default="pulse",
+)
+
+
+def time_auto_label(kinds):
+    """What "Auto" simulation time waits for, given the excitations a run
+    drives with: the pulse rings down, a continuous wave settles."""
+    kinds = set(kinds) or {EXCITATION.default}
+    if kinds == {"cw"}:
+        return "Auto (steady state)"
+    if "cw" in kinds:
+        return "Auto (ring-down / steady state)"
+    return "Auto (ring-down)"
+
 
 def pickers():
     """Every closed list this install offers: the shared ones, then whatever
@@ -113,4 +182,4 @@ def pickers():
     """
     from .. import runjob
 
-    return SHARED + tuple(runjob.form_options())
+    return SHARED + WAVE + tuple(runjob.form_options())

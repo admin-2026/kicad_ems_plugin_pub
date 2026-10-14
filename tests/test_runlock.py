@@ -172,5 +172,18 @@ def _rewrite_started(path, started):
     _patch(path, started=started)
 
 
+def test_a_command_line_job_names_which_pass_it_is():
+    """A window warning about a pass already running names it: a job with a
+    label of its own (a product's sweep names its part and knob) carries it."""
+    worker = load("emkit.agent.worker")
+
+    class _Job:
+        label = "branchline-2 sweep of arm_deg"
+
+    assert worker.claim_label(_Job()).endswith("(branchline-2 sweep of arm_deg)")
+    _Job.label = ""
+    assert worker.claim_label(_Job()) == worker.LABEL
+
+
 if __name__ == "__main__":
     run_module_tests(globals())

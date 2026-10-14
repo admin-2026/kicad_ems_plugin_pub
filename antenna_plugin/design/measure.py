@@ -13,6 +13,10 @@ the other two are read off the dip nearest it (``_resonance_index``), never
 off the sweep's deepest point -- a sweep reaching well past the band has other
 things in it, and the deepest of them is regularly not the antenna.
 
+An unmatched sweep is answered, never rounded up: the dip nearest the target
+is reported with ``f_res_matched`` False beside it, so whoever shows the number
+says it never reached the match depth rather than printing it as a resonance.
+
 Pure stdlib, no wx / pcbnew, so scoring a run stays unit-testable off KiCad
 (tests/test_measure.py).
 """
@@ -31,6 +35,12 @@ _JS_CLOSE = "};"
 # is the dip reported as the resonance, so the two cannot be answered about
 # different features of the same sweep.
 MATCH_DB = -10.0
+
+# How far a dip must climb back out, on whichever side rises less, before it
+# counts as a feature of the sweep rather than its wander. Only the unmatched
+# pass needs it: a dip that reaches MATCH_DB has already proved it is real,
+# while below that depth every tenth-of-a-dB wiggle is a local minimum too.
+DIP_PROMINENCE_DB = 1.0
 
 
 def payload(text):
@@ -87,9 +97,34 @@ def z_at(rows, f_ghz):
     return _interp_col(rows, f_ghz, 1), _interp_col(rows, f_ghz, 2)
 
 
+def _minima(rows):
+    """Every interior row the sweep turns back up at -- its local minima,
+    ripple and all."""
+    return [
+        i
+        for i in range(1, len(rows) - 1)
+        if rows[i][3] <= rows[i - 1][3] and rows[i][3] < rows[i + 1][3]
+    ]
+
+
+def _prominence(rows, i):
+    """How far the sweep climbs back out of the dip at ``i`` on the side that
+    rises less -- each side walked only as far as the turning point above it,
+    so a deeper dip further along does not lend this one its height."""
+
+    def shoulder(step):
+        k = i
+        while 0 <= k + step < len(rows) and rows[k + step][3] >= rows[k][3]:
+            k += step
+        return rows[k][3]
+
+    return min(shoulder(-1), shoulder(1)) - rows[i][3]
+
+
 def _resonance_index(rows, f0_ghz=None):
-    """Which row of the sweep is *the* resonance: the matched dip nearest
-    ``f0_ghz``.
+    """Which row of the sweep is *the* resonance, as ``(index, matched)`` --
+    ``matched`` False when the dip answered never reaches ``MATCH_DB``, and
+    ``index`` None when the sweep holds no dip worth calling one.
 
     Not the sweep's deepest point, which is what this used to answer. A sweep
     runs well past the target -- a 2.44 GHz patch is swept to 3.9 GHz -- so a
@@ -97,36 +132,51 @@ def _resonance_index(rows, f0_ghz=None):
     the antenna's own dip. Answering with it reported a working antenna as
     resonating a gigahertz away and measured the wrong dip's bandwidth with it.
 
-    A dip counts only once it reaches ``MATCH_DB``: a sweep wanders a few
-    tenths of a dB where the excitation is weak, and every one of those wiggles
-    is a local minimum too. With no matched dip anywhere the answer is the
-    deepest point after all -- an antenna that matches nowhere still comes
-    closest somewhere, and that is the useful thing to report about it.
+    A dip counts as *matched* only once it reaches ``MATCH_DB``: a sweep
+    wanders a few tenths of a dB where the excitation is weak, and every one of
+    those wiggles is a local minimum too. With no matched dip anywhere the
+    answer is still the dip nearest the target -- flagged unmatched, not the
+    deepest point anywhere in the sweep. Falling back to the deepest point is
+    what reported a patch dipping -4.5 dB at 2.372 GHz as "Resonance 3.8185
+    GHz", which was a -5.8 dB feature of the feed network 1.4 GHz away: the
+    number the reader needed appeared nowhere, and the one printed carried no
+    hint it was a fallback. An unmatched dip has to clear
+    ``DIP_PROMINENCE_DB`` to be answered at all, and when none does, nothing
+    is: a sweep with no dip in it resonates nowhere, and saying so is the
+    honest answer.
 
     Without an ``f0_ghz`` there is no "nearest" to be had, so the deepest point
     is the whole answer: a caller with no target is asking what the sweep does,
     not whether it does what was wanted.
     """
-    deepest = min(range(len(rows)), key=lambda k: rows[k][3])
     if f0_ghz is None:
-        return deepest
-    dips = [
-        i
-        for i in range(1, len(rows) - 1)
-        if rows[i][3] <= MATCH_DB
-        and rows[i][3] <= rows[i - 1][3]
-        and rows[i][3] < rows[i + 1][3]
-    ]
-    return min(dips, key=lambda i: abs(rows[i][0] - f0_ghz)) if dips else deepest
+        deepest = min(range(len(rows)), key=lambda k: rows[k][3])
+        return deepest, rows[deepest][3] <= MATCH_DB
+
+    def nearest(candidates):
+        return min(candidates, key=lambda i: abs(rows[i][0] - f0_ghz))
+
+    minima = _minima(rows)
+    matched = [i for i in minima if rows[i][3] <= MATCH_DB]
+    if matched:
+        return nearest(matched), True
+    real = [i for i in minima if _prominence(rows, i) >= DIP_PROMINENCE_DB]
+    return (nearest(real), False) if real else (None, False)
 
 
 def resonance(rows, f0_ghz=None):
     """The resonant frequency (GHz) a target at ``f0_ghz`` is asking about:
     :func:`_resonance_index`'s dip, refined by a parabola through its
-    neighbours. None when that dip sits at a band edge (the resonance is
-    outside the sweep)."""
-    i = _resonance_index(rows, f0_ghz)
-    if i == 0 or i == len(rows) - 1:
+    neighbours. None when the sweep holds no dip, or when the one it holds
+    sits at a band edge (the resonance is outside the sweep).
+
+    Whether that dip is a match is :func:`_resonance_index`'s second answer,
+    which ``score`` carries out as ``f_res_matched``: this number alone cannot
+    say, and a caller showing it without that flag shows an unmatched dip as a
+    resonance.
+    """
+    i, _matched = _resonance_index(rows, f0_ghz)
+    if i is None or i == 0 or i == len(rows) - 1:
         return None
     (fa, _, _, sa), (fb, _, _, sb), (fc, _, _, sc) = rows[i - 1 : i + 2]
     denom = sa - 2 * sb + sc
@@ -143,8 +193,8 @@ def bandwidth_mhz(rows, f0_ghz=None, thresh_db=MATCH_DB):
     Around *that* dip and not the sweep's deepest one, or a run would be shown
     a resonance and a bandwidth belonging to two different resonances.
     """
-    i = _resonance_index(rows, f0_ghz)
-    if rows[i][3] > thresh_db:
+    i, _matched = _resonance_index(rows, f0_ghz)
+    if i is None or rows[i][3] > thresh_db:
         return None
 
     def cross(a, b):
@@ -180,9 +230,16 @@ def match_db(return_loss_db):
 def score(text, f0_ghz, thresh_db=MATCH_DB):
     """Every number one run contributes to a result table, read from its data
     dump's ``text`` (``.js`` or ``.json``) and measured at ``f0_ghz``:
-    ``f_res_ghz`` (None when the resonance fell outside the sweep), ``s11_db``,
-    ``bw_mhz`` (None when unmatched) and ``r_ohm``/``x_ohm``. One call so the
-    scan driver never has to remember the rounding.
+    ``f_res_ghz`` (None when the sweep holds no dip, or the resonance fell
+    outside the sweep), ``f_res_matched`` (whether that dip reaches
+    ``MATCH_DB``), ``s11_db``, ``bw_mhz`` (None when unmatched) and
+    ``r_ohm``/``x_ohm``. One call so the scan driver never has to remember the
+    rounding.
+
+    ``f_res_matched`` travels with ``f_res_ghz`` and is never dropped on the
+    way to a reader: an unmatched dip is a real feature of the sweep and worth
+    reporting, but printed on its own it reads as a resonance the antenna does
+    not have.
 
     ``thresh_db`` is the depth the bandwidth is measured at -- :func:`match_db`
     off the target's own return loss. It is not what finds the resonance:
@@ -192,8 +249,10 @@ def score(text, f0_ghz, thresh_db=MATCH_DB):
     """
     rows = parse_impedance(text)
     r_ohm, x_ohm = z_at(rows, f0_ghz)
+    _i, matched = _resonance_index(rows, f0_ghz)
     return {
         "f_res_ghz": resonance(rows, f0_ghz),
+        "f_res_matched": matched,
         "s11_db": round(s11_at(rows, f0_ghz), 2),
         "bw_mhz": bandwidth_mhz(rows, f0_ghz, thresh_db),
         "r_ohm": round(r_ohm, 2),

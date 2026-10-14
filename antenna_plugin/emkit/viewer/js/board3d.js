@@ -39,26 +39,105 @@ function vizScene3d(THREE, OrbitControls, view, axisLen = 1.4) {
     camera.aspect = w / h;
     camera.updateProjectionMatrix();
   };
-  addEventListener('resize', resize);
-  resize();
+  // Watch the element, not the window: the viewport also changes width when
+  // the reading column beside it is dragged, which fires no window resize.
+  new ResizeObserver(resize).observe(view);
   renderer.setAnimationLoop(() => { controls.update(); renderer.render(scene, camera); });
   return {scene, camera, renderer, controls, group};
+}
+
+// A green board's colours: the solder-masked substrate and the gold of its
+// finished copper. Shared by the report's board and the wave page's.
+const VIZ_PCB = {substrate: 0x1f6f3a, metal: 0xc9a33e};
+
+// The board with another excitation's |Js| on it: `cur` is a dump's
+// boardCur, one magnitude per cell and layer, laid on `board`'s own cells
+// (each cell is x0,y0,x1,y1,|Js|). No `cur` is the board as it is.
+function vizBoardCurrents(board, cur) {
+  if (!board || !cur) return board;
+  return Object.assign({}, board, {
+    layers: board.layers.map((l, i) => Object.assign({}, l, {
+      cur: l.cur.map((v, k) => k % 5 === 4 ? cur[i][(k - 4) / 5] : v)}))});
+}
+
+// The inside of an outline, as rectangles [u0, v0, u1, v1, ...]: even-odd
+// across its constant-u segments, band by band between their ends, a band the
+// same as the one below extending it. Exact on a cell mask's boundary, which
+// is all a dump draws; open runs (a foil cut edge-on) have no inside.
+// ponytail: O(bands x segments); sweep with an active list if a board stalls.
+function vizFillRects(seg) {
+  const vert = [], cuts = new Set();
+  for (let k = 0; k < seg.length; k += 4) {
+    if (seg[k] !== seg[k + 2] || seg[k + 1] === seg[k + 3]) continue;
+    const a = Math.min(seg[k + 1], seg[k + 3]), b = Math.max(seg[k + 1], seg[k + 3]);
+    vert.push([seg[k], a, b]);
+    cuts.add(a);
+    cuts.add(b);
+  }
+  const vs = [...cuts].sort((a, b) => a - b), out = [];
+  let open = [], from = 0;
+  const close = to => {
+    for (let i = 0; i + 1 < open.length; i += 2) out.push(open[i], from, open[i + 1], to);
+  };
+  for (let j = 0; j + 1 < vs.length; j++) {
+    const us = vert.filter(s => s[1] <= vs[j] && s[2] >= vs[j + 1])
+                   .map(s => s[0]).sort((a, b) => a - b);
+    if (us.length === open.length && us.every((u, i) => u === open[i])) continue;
+    close(vs[j]);
+    open = us;
+    from = vs[j];
+  }
+  close(vs[vs.length - 1]);
+  return out;
+}
+
+// A cell mask's outline `seg` (as vizFillRects takes it) as a prism's
+// triangles [x, y, z, ...]: the inside as faces at each height in `ends`, and
+// with two heights the walls along the outline between them. `place(u, v, h)`
+// is a point of the prism.
+function vizPrismTris(seg, ends, place) {
+  const tris = [];
+  const quad = (a, b, c, d) => tris.push(...a, ...b, ...c, ...a, ...c, ...d);
+  const rects = vizFillRects(seg);
+  for (const h of ends)
+    for (let k = 0; k < rects.length; k += 4) {
+      const [u0, v0, u1, v1] = rects.slice(k, k + 4);
+      quad(place(u0, v0, h), place(u1, v0, h), place(u1, v1, h), place(u0, v1, h));
+    }
+  if (ends.length > 1)
+    for (let k = 0; k < seg.length; k += 4) {
+      const [u0, v0, u1, v1] = seg.slice(k, k + 4);
+      quad(place(u0, v0, ends[0]), place(u1, v1, ends[0]),
+           place(u1, v1, ends[1]), place(u0, v0, ends[1]));
+    }
+  return tris;
 }
 
 function vizBoard3d(THREE, group, b, s, dbRange) {
   const bw = (b.x1 - b.x0) * s, bh = (b.y1 - b.y0) * s;
   const th = Math.max((b.z1 - b.z0) * s, 1e-4);
-  const sub = new THREE.Mesh(
-      new THREE.BoxGeometry(bw, bh, th),
-      new THREE.MeshPhongMaterial({color: 0x1f6f3a, transparent: true,
-          opacity: 0.5, side: THREE.DoubleSide, shininess: 12}));
-  sub.position.set(0.5 * (b.x0 + b.x1) * s, 0.5 * (b.y0 + b.y1) * s,
-                   0.5 * (b.z0 + b.z1) * s);
-  // The slab is the native (unrotated) rectangle; spin it about its own centre
-  // (the board z-axis) by the whole-board rotation so it overlays the rotated
-  // copper. The |Js| cells arrive already in the rotated frame, so only the
-  // slab is turned here.
-  sub.rotation.z = (b.rot || 0) * Math.PI / 180;
+  const mat = new THREE.MeshPhongMaterial({color: VIZ_PCB.substrate,
+      transparent: true, opacity: 0.5, side: THREE.DoubleSide, shininess: 12});
+  let sub;
+  if (b.sub && b.sub.length) {
+    // The substrate as simulated: its cells' outline, holes and cutouts
+    // included, extruded over the laminate. Already in the |Js| cells'
+    // (rotated) frame, so it is not turned.
+    const g = new THREE.BufferGeometry();
+    g.setAttribute('position', new THREE.BufferAttribute(new Float32Array(
+        vizPrismTris(b.sub, [b.z0 * s, b.z0 * s + th],
+                     (u, v, h) => [u * s, v * s, h])), 3));
+    g.computeVertexNormals();
+    sub = new THREE.Mesh(g, mat);
+  } else {
+    // A dump from before the outline: the native (unrotated) rectangle, spun
+    // about its own centre (the board z-axis) by the whole-board rotation so
+    // it overlays the rotated copper.
+    sub = new THREE.Mesh(new THREE.BoxGeometry(bw, bh, th), mat);
+    sub.position.set(0.5 * (b.x0 + b.x1) * s, 0.5 * (b.y0 + b.y1) * s,
+                     0.5 * (b.z0 + b.z1) * s);
+    sub.rotation.z = (b.rot || 0) * Math.PI / 180;
+  }
   group.add(sub);
   // Substrate visibility toggle (synced on load: a browser may restore an
   // unchecked box across reloads while the mesh defaults to visible).
@@ -133,18 +212,38 @@ function vizBoard3d(THREE, group, b, s, dbRange) {
 
   if (hasHeat && document.getElementById('jcbar')) {
     // Sheet current colorbar (same dB range as the heat colors)
-    const stops = [];
-    for (let k = 0; k <= 10; k++) {
-      const t = 1 - k / 10;
-      stops.push(`hsl(${252 * (1 - t)},100%,50%) ${k * 10}%`);
-    }
     document.getElementById('jcbar').style.display = '';
     document.getElementById('jcbar').style.background =
-        `linear-gradient(${stops.join(',')})`;
+        vizRampCss(t => `hsl(${252 * t},100%,50%)`);
     document.getElementById('jcbarmax').style.display = '';
     document.getElementById('jcbarmax').textContent = 'peak';
     document.getElementById('jcbarmin').style.display = '';
     document.getElementById('jcbarmin').textContent = `-${dbRange}dB`;
     document.getElementById('jcbartitle').style.display = '';
   }
+}
+
+// A port's arrow: cylinder stem + cone head, centred on `at`, pointing along
+// grid axis `axis` (0/1/2) with `sign`'s direction, `len` scene units long.
+// Returns the two meshes (already added to `group`) so a legend can toggle
+// them. Shared by the grid page's feed and the scattering page's ports.
+function vizPortArrow(THREE, group, at, axis, sign, color,
+                      {len = 0.25, opacity = 0.65} = {}) {
+  const sgn = sign < 0 ? -1 : 1;
+  const dir = new THREE.Vector3(axis === 0 ? sgn : 0, axis === 1 ? sgn : 0,
+                                axis === 2 ? sgn : 0);
+  const mat = new THREE.MeshPhongMaterial({
+      color: new THREE.Color(color), transparent: opacity < 1, opacity,
+      depthWrite: opacity >= 1, shininess: 40});
+  const q = new THREE.Quaternion().setFromUnitVectors(
+      new THREE.Vector3(0, 1, 0), dir);
+  const k = len / 0.25, hh = 0.09 * k, hr = 0.038 * k, sr = 0.015 * k;
+  // Stem centre is offset back by hh/2 so the tip of the cone lands at len/2.
+  const stem = new THREE.Mesh(
+      new THREE.CylinderGeometry(sr, sr, len - hh, 12), mat);
+  stem.position.copy(at).addScaledVector(dir, -hh / 2);
+  const head = new THREE.Mesh(new THREE.ConeGeometry(hr, hh, 12), mat);
+  head.position.copy(at).addScaledVector(dir, len / 2 - hh / 2);
+  for (const m of [stem, head]) { m.quaternion.copy(q); group.add(m); }
+  return [stem, head];
 }

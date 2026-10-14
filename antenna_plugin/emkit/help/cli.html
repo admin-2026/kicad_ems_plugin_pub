@@ -6,7 +6,7 @@
      wants the window's work done from it -- or who is handing this plugin to
      an agent and needs the one command to give it.
 
-     The long form of this is docs/cli-for-llm.md, which is a developer
+     The long form of this is pub_docs/cli-for-llm.md, which is a developer
      document and does not ship. Keep the two agreeing: the verb table, the
      interpreter table and the "cannot do" list are the parts that go stale.
 
@@ -119,9 +119,25 @@ nothing waits for you to click.</p>
   <tr><th>Verb</th><th>What it answers</th></tr>
   <tr><td><span class="path">guide</span></td><td>The whole briefing in one
       page — written for an agent, readable by anyone. Needs no board.</td></tr>
+  <tr><td><span class="path">board stackup</span></td><td>Writes a physical
+      stackup into a board that has none — the one thing Board Setup does that
+      nothing else can. Every number is yours: <code>--copper-um</code>, and
+      <code>--dielectric-mm</code>, <code>--er</code> and <code>--tand</code>
+      for each dielectric (one value for all, or a comma list, one per gap). A
+      board that already has a stackup is refused; change that one in Board
+      Setup.</td></tr>
   <tr><td><span class="path">settings init</span></td><td>Writes a starter
       settings file for a board that has none — the same form this window
       saves, with the frequency left for you to fill in.</td></tr>
+  <tr><td><span class="path">port</span></td><td>Places the marker a run is
+      driven through, the one thing every board must carry.
+      <code>--at X,Y</code> is the driven point on the feed line and
+      <code>--toward X,Y</code> a point on the copper it drives — the arrow is
+      aimed from the first at the second, both in the board's own millimetres.
+      Run it again and the marker moves rather than doubling; run it without
+      <span class="path">--at</span> and it reports the board outline and the
+      markers already on it. <code>--port N</code> numbers one, for a flow
+      driving more than one.</td></tr>
   <tr><td><span class="path">preflight</span></td><td>What would stop a run:
       the same checks as the banner at the top of this window.</td></tr>
   <tr><td><span class="path">run start</span></td><td>Starts a solver and
@@ -140,6 +156,12 @@ nothing waits for you to click.</p>
       them.</td></tr>
   <tr><td><span class="path">versions</span></td><td>The same table the About
       page shows — the things to quote when something misbehaves.</td></tr>
+  <tr><td><span class="path">docker</span></td><td>Open a bash shell in this
+      project's container, kept between sessions. Asks whether to use the
+      command-line tool's default image or a Dockerfile of the project's own
+      (with Claude Code, Codex and OpenCode install lines to uncomment), and
+      builds whatever is missing
+      first.</td></tr>
   <tr><td><span class="path">docker status</span></td><td>Whether a solve can
       run inside a container on this machine — and if it cannot, what to do
       about it.</td></tr>
@@ -148,17 +170,130 @@ nothing waits for you to click.</p>
   <tr><td><span class="path">docker rebuild</span></td><td>Delete the image and
       build it again — what a plugin upgrade needs, since the plugin's own code
       is inside it.</td></tr>
+  <tr><td><span class="path">docker recipe</span></td><td>Copy the Dockerfile
+      into a project, so that board's solves run in an image built from your
+      copy of it.</td></tr>
   <tr><td><span class="path">docker on</span></td><td>Run solves in a container
       from now on, on this machine.</td></tr>
   <tr><td><span class="path">docker off</span></td><td>Run them natively again.
       Refused where no native solver ships.</td></tr>
 </table>
 
-<p>Every command but <span class="path">guide</span>,
-<span class="path">versions</span> and <span class="path">docker</span> takes
+<p>Every command but <span class="path">guide</span> and
+<span class="path">versions</span> takes
 <code>--board &lt;path.kicad_pcb&gt;</code> — it reads the file, not whatever
 this window has open — and <code>--help</code> on any of them is the full list
-of its options.</p>
+of its options. On <span class="path">docker</span> the board is optional and
+only sharpens the answer: it says which project, and so which image.</p>
+
+<!-- This plugin's own half of the command-line guide: the verbs only an
+     antenna flow has. Spliced into emkit/help/cli.html at its
+     product-sections token on the way into the package (tools/assemble.py's
+     stage_help), which is why this is a fragment and not a page -- it has no
+     <html>, it links no stylesheet, and it never ships as a file of its own.
+
+     The shared verbs are in that file and must not be repeated here. Keep
+     this true to agent/design.py: every topic it offers is named here (a
+     test holds the page to the parser), and every option typed below has to
+     be one a verb really takes. -->
+<h2>Designing an antenna from the shell</h2>
+
+<p>The wizard's own work, minus the sweep: mark where the antenna may go, see
+what the geometry comes to, and put it on the board as a footprint. The
+geometry is read from the same <span class="path">settings.yaml</span>
+everything else on this page is — one line per knob, in millimetres, named
+<span class="path">scan.&lt;design&gt;.&lt;knob&gt;</span>. Ask for any of it
+without those lines and the answer prints them, filled in with the design's own
+starting values, to paste in.</p>
+
+<table>
+  <tr><th>Verb</th><th>What it answers</th></tr>
+  <tr><td><span class="path">design area</span></td><td>Draws the area marker
+      on the board — the rectangle the antenna may live in, with the feed arrow
+      on one edge — sized for the design at your frequency and centred on the
+      <span class="path">--at X,Y</span> you give it, in the board's own
+      millimetres. Run it without one and it reports the board outline to aim
+      inside. <span class="path">--feed-edge</span> picks the side the feed enters
+      from — and so which way the antenna runs — turning the starter rectangle
+      with it, and <span class="path">--feed-frac 0..1</span> says where along
+      that edge it enters, measured from the edge's smaller coordinate: it is
+      slid clear of the corners, and the answer says where it ended up. A
+      <em>port marker</em> goes down on that feed point with it. Everything
+      about the area marker is still draggable here.</td></tr>
+  <tr><td><span class="path">design show</span></td><td>What would be placed:
+      the marker as it decodes, the geometry inside it, the footprint it would
+      be written as, and any copper already under it. Writes nothing.</td></tr>
+  <tr><td><span class="path">design place</span></td><td>Writes the
+      <span class="path">.kicad_mod</span> into the project's
+      <span class="path">antenna.pretty</span> and places it on the board at
+      its feed point — moving the port marker onto that same feed, so the
+      board is one a run can start on.</td></tr>
+</table>
+
+<p>Which design is <code>--design &lt;key&gt;</code>, and
+<span class="path">guide</span> describes every topology this plugin ships
+together with each of its knobs.</p>
+
+<div class="note"><strong>These two write the board file</strong>, as
+<span class="path">port</span> and <span class="path">board stackup</span> do
+(<span class="path">guide</span> lists every command that does). So: close the board in KiCad first — it holds its own copy and
+would overwrite the placement on its next save, which is why a board it has
+open is refused by name — and if you place with
+<span class="path">--allow-open</span> anyway, reload it there
+afterwards.</div>
+
+<div class="note"><strong>The area marker is not the port.</strong> Its
+rectangle and arrow say where the antenna may go and where the feed enters;
+the marker a run is actually driven through is a footprint of its own, and the
+two sit on the board together. <span class="path">design area</span> places it
+and <span class="path">design place</span> moves it onto the antenna's own
+feed, so a designed board needs nothing further — but the area marker is
+draggable and the port does not follow it, so a marker you moved by hand wants
+<span class="path">design place</span> again, or
+<span class="path">port</span> with the coordinates every answer here
+prints.</div>
+
+<p>A finished scan is what gets placed when there is one. The window's Scan
+step saves its ranked candidates beside the runs that measured them, so
+<span class="path">design place</span> puts down the <em>measured</em> winner,
+in the area that scan was run in, and says so.
+<span class="path">--from form</span> places the geometry your settings file
+describes instead — the same copper, but nothing simulated it, which the answer
+states outright.</p>
+
+<p><strong>No command here starts a sweep</strong> — but the sweep itself is
+settings, not clicks. What this window's Scan step sweeps is kept in the same
+file everything else on this page reads, so it can be written by hand:
+<span class="path">scan.&lt;design&gt;.param</span> is the knob to sweep (by its
+key), <span class="path">scan.&lt;design&gt;.count</span> how many candidates
+(1–50), and that knob's own <span class="path">.min</span> /
+<span class="path">.max</span> the two ends of the ladder — blank on the
+resonant-length row sweeps a band around the quarter wave instead, and only the
+swept row's bounds are read. Those lines are picked up when this window opens,
+and it rewrites the file when it closes or starts a run, so edit it while it is
+shut. Placing a fresh area marker clears a saved sweep, so mark the area first
+and set the sweep after.</p>
+
+<p>From a shell the equivalent is a loop you write, and it sweeps whatever you
+like rather than one knob: a copy of the board file per candidate, each in a
+folder of its own, each placed and run. A run writes beside its board, so those
+copies are also what lets candidates run at the same time — one run per board
+file is a refusal.</p>
+
+<div class="note"><strong>Nothing here removes a placed antenna — the id
+does.</strong> <span class="path">design place</span> answers with the
+footprint's uuid (the <code>Id:</code> line, <code>footprint_id</code> in
+JSON), and that is the handle: every generated antenna carries the reference
+<code>AE**</code>, so on a board that has held two of them nothing else tells
+them apart. Keep it, and deleting the old one is mechanical —
+<code>grep -n &lt;id&gt; board.kicad_pcb</code> lands inside the
+<code>(footprint …)</code> block that is the antenna, and dropping that block
+removes it; in this editor it is the footprint sitting at the feed point the
+same answer printed. Then place again: the area and port markers stay where
+they are, and the next placement moves the port onto the new feed. Placing over
+an antenna that is still there is refused as the overlap it is — and that
+refusal names coordinates, not the footprint in the way, which is the other
+reason to keep the id.</div>
 
 <h2>Running the solver in a container</h2>
 
@@ -183,6 +318,15 @@ upgraded install asks for an image tag that does not exist yet.
 On macOS this is not optional: no macOS build of the solver ships, so
 <span class="path">docker off</span> is refused there and every run goes
 through the container.</p>
+
+<p>A project can keep a Dockerfile of its own.
+<span class="path">docker recipe --board b.kicad_pcb</span> copies this
+install's recipe beside that board; edit it, then
+<span class="path">docker build --board b.kicad_pcb</span>, and that board's
+solves run in an image built from your copy. The file being there is the whole
+of the opt-in — there is nothing to switch on — and
+<span class="path">docker status --board</span> reports when it has been edited
+since the image was built.</p>
 
 <p>Add <span class="path">--json</span> to any command and the answer comes
 back as JSON instead of sentences. The flag goes <em>before</em> the command,
@@ -211,6 +355,16 @@ that already has one going — they would write one config, overwrite each
 other's dumps and share one stop request. The refusal names the job already
 running and how to end it. A run alongside a different board's run is fine.</p>
 
+<div class="note"><strong>A copy of the board is a different board, and that
+is how variants are swept.</strong> Nothing here sweeps for you: a run is built
+from one settings file, so a set of runs is a loop you write — one settings
+copy per value, <span class="path">run start --settings</span> each, and each
+run's job id names its own results. Everything a run reads and writes lives
+beside the board file, so when a variant changes the <em>board</em> rather than
+the form, <code>cp board.kicad_pcb v3/</code> gives it a project of its own:
+its own results, its own job ids, and its own permission to run while the
+others are running.</div>
+
 <h2>One run, start to finish</h2>
 
 <p>Below, <code>board.kicad_pcb</code> stands for the path to your board. One
@@ -225,6 +379,11 @@ own. A board that has never had this window open on it has no such file, and
   <li><code>antenna-agent preflight --board board.kicad_pcb</code> — is there anything
       wrong with the board itself? Costs milliseconds, and is worth doing
       first: everything it reports would stop the run anyway.</li>
+  <li><code>antenna-agent port --board board.kicad_pcb --at 117.8,106.9 --toward
+      117.8,93.1</code> — if that said the port markers are missing. The
+      marker is the port, so a board without one has nothing to excite; this
+      puts it on the feed line pointing into the copper it drives. A board
+      whose copper this plugin placed for you already has one.</li>
   <li><code>antenna-agent run start --board board.kicad_pcb --settings my.yaml</code>
       — runs a copy of the settings file that you edited, instead of the one
       this window keeps rewriting. Leave the flag off to run the board's
@@ -236,6 +395,13 @@ own. A board that has never had this window open on it has no such file, and
       Read it with <span class="path">run log</span>; it writes the grid and no
       report, so there is nothing new for <span class="path">results show</span>.
       The mesh it previews is the one the solve would use.</li>
+  <li><code>antenna-agent run start --board board.kicad_pcb --cell-scan</code>, then
+      <code>antenna-agent results cells --board board.kicad_pcb</code> — what each cell
+      size would cost and how it would draw the copper, without meshing or
+      solving anything; the row marked <span class="path">*</span> is Auto.
+      Pin another with <span class="path">adv.cell_mm</span> in the settings
+      file — the key this window's Cell size slider writes.
+      <span class="path">--cell-range 0.2:0.6</span> zooms in.</li>
   <li><code>antenna-agent run start --board board.kicad_pcb</code> — answers a job id
       straight away and leaves the solver going. What the results are judged
       against is the settings file's, not a flag's: the run is scored against
@@ -303,8 +469,13 @@ command tells you the rest of itself.</p>
       file from a path and reads it as it was last <em>saved</em>. An unsaved
       edit is invisible to it; zone fills are read as stored, and nothing
       refills them.</li>
-  <li><strong>It does not draw on the board.</strong> Placing markers and
-      copper is this window's work.</li>
+  <li><strong>It draws only what it is told to, and never removes.</strong>
+      <span class="path">port</span> and <span class="path">board
+      stackup</span> write the board file, as do any board-writing commands
+      listed above for this plugin (<span class="path">guide</span> names every
+      one), and every other command here only reads. Nothing deletes what is already on the board:
+      clearing a footprint or a marker out of the way is the board editor's
+      work.</li>
 </ul>
 
 <div class="note"><strong>No silent defaults, here least of all.</strong> A

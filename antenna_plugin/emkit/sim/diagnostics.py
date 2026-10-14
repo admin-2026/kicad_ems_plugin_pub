@@ -53,6 +53,76 @@ _FRAMED = re.compile(r"^\s*([A-Za-z]+)\s+\[([A-Z][A-Z_]*-\d+)\]:\s*(.*)$")
 # solver, so it counts.
 _PLAIN = re.compile(r"^\s*(error|warning)s?\s*:\s*(.*)$", re.IGNORECASE)
 
+# The warnings that stop nothing but undermine what a run measured, by id,
+# each with what it means for a reader of the numbers: `results show` says
+# what they cost (``caveats``), in this side's knobs where the solver's line
+# names its own.
+#
+# MAT-008: the lattice cannot keep apart copper the layout draws apart. On a
+# coupled-line filter that is every coupling gap narrower than a cell: shorted
+# in a raster solve, unresolved in a conformal one, and either way the
+# S-parameters are of some other structure. The solver prints one warning
+# per run for it and the per-layer detail as notes.
+CAVEATS = {
+    "MAT-008": (
+        "the mesh cannot resolve a gap the layout draws between copper, so "
+        "the coupling across any gap narrower than a cell is not the layout's "
+        "— set adv.cell_max_mm (Advanced ▸ Cell size ▸ Never coarser than) "
+        "below the narrowest gap and run again"
+    ),
+}
+
+
+class LogPolicy(NamedTuple):
+    """How one run's log is read, given what the flow knows about the board
+    that the solver does not (``runjob.log_policy``).
+
+    ``expected`` maps ids the flow's own geometry always causes -- a
+    designer's port is modelled with exactly the strap ``AUTO_GND-008``
+    reports adding -- to why, so they carry no advice the user can act on.
+    They are read as notes: still in the log, out of the warnings and their
+    tally, and *printed* as notes with the reason (:meth:`shown`), so a line
+    labelled WARNING asking for a strap nobody needs to add never reaches a
+    reader. The default reads the log as the solver wrote it.
+    """
+
+    expected: dict = {}
+
+    def shown(self, text):
+        """``text`` as a reader should see it: an expected id's line
+        relabelled a note, with why it is expected; every other line as it
+        was. Idempotent, so the worker writing it and a reader showing it may
+        both ask."""
+        match = _FRAMED.match(text)
+        if not match or match.group(2) not in self.expected:
+            return text
+        if RANK[_severity(match.group(1))] <= RANK[NOTE]:
+            return text
+        body = text.rstrip("\r\n")
+        indent = body[: len(body) - len(body.lstrip())]
+        why = self.expected[match.group(2)]
+        return (
+            f"{indent}Note [{match.group(2)}]: {match.group(3).strip()}"
+            + (f" -- expected here: {why}" if why else "")
+            + text[len(body) :]
+        )
+
+
+# The log as the solver wrote it: nothing expected, nothing left out.
+AS_WRITTEN = LogPolicy()
+
+
+def policy_for(form):
+    """How the flow reads a log of a run of ``form`` (``runjob.log_policy``).
+    A form the flow cannot read a policy from is read as the solver wrote it:
+    the log is still the run's, and the form's own refusal is said elsewhere."""
+    from ... import runjob
+
+    try:
+        return runjob.log_policy(form or {})
+    except Exception:
+        return AS_WRITTEN
+
 
 class Diagnostic(NamedTuple):
     """One line of a log that says something. ``line`` is 1-based and counts
@@ -66,17 +136,20 @@ class Diagnostic(NamedTuple):
     text: str  # the line as printed, which is what a reader wants shown
 
 
-def parse(text, line=0):
+def parse(text, line=0, policy=AS_WRITTEN):
     """One log line as a :class:`Diagnostic`, or None if it is ordinary
-    output."""
+    output. An id the ``policy`` expects is read as a note."""
     match = _FRAMED.match(text)
     if match:
+        severity = _severity(match.group(1))
+        if match.group(2) in policy.expected and RANK[severity] > RANK[NOTE]:
+            severity = NOTE
         return Diagnostic(
-            severity=_severity(match.group(1)),
+            severity=severity,
             id=match.group(2),
             message=match.group(3).strip(),
             line=line,
-            text=text.rstrip(),
+            text=policy.shown(text).rstrip(),
         )
     match = _PLAIN.match(text)
     if match:
@@ -102,6 +175,16 @@ def _severity(word):
     return word if word in RANK else WARNING
 
 
+def caveats(lines):
+    """``[(id, what it costs, line)]``: each :data:`CAVEATS` id ``lines`` (a
+    whole run log) prints, once, at its first line."""
+    seen = {}
+    for one in scan(lines, minimum=WARNING):
+        if one.id in CAVEATS and one.id not in seen:
+            seen[one.id] = (one.id, CAVEATS[one.id], one.line)
+    return list(seen.values())
+
+
 def loud_enough(one, minimum=WARNING):
     """Is ``one`` (a :class:`Diagnostic` or None) at ``minimum`` or louder?
 
@@ -114,8 +197,9 @@ def loud_enough(one, minimum=WARNING):
     return RANK[one.severity] >= RANK.get(minimum, RANK[WARNING])
 
 
-def scan(lines, minimum=WARNING, start=0):
-    """Every diagnostic in ``lines`` at ``minimum`` severity or louder.
+def scan(lines, minimum=WARNING, start=0, policy=AS_WRITTEN):
+    """Every diagnostic in ``lines`` at ``minimum`` severity or louder, read
+    under ``policy``.
 
     ``start`` is how many lines of the log come before this stretch, so a
     caller scanning a window read with an offset still gets line numbers into
@@ -123,7 +207,7 @@ def scan(lines, minimum=WARNING, start=0):
     """
     found = []
     for offset, text in enumerate(lines):
-        one = parse(text, line=start + offset + 1)
+        one = parse(text, line=start + offset + 1, policy=policy)
         if loud_enough(one, minimum):
             found.append(one)
     return found

@@ -82,6 +82,11 @@ class LogCtrl(wx.TextCtrl):
     are written bold, and ``on_diagnostics`` -- if the section gave one -- is
     handed the run's whole list each time it grows, and an empty one when the
     log is cleared for a new run.
+
+    ``policy`` is how this run's log is read (``diagnostics.LogPolicy``):
+    handed to the ``Clear`` that starts the run, by whatever starts it -- so a
+    run page and a sweep read their logs the way the command line reads the
+    same run (``diagnostics.policy_for``), and none of them can forget to.
     """
 
     def __init__(self, parent, on_diagnostics=None):
@@ -100,6 +105,7 @@ class LogCtrl(wx.TextCtrl):
         self._pending = False
         self._shown = []  # (text, loud) for every line the control is showing
         self._found = []  # every diagnostic this run has printed, in order
+        self.policy = diagnostics.AS_WRITTEN
 
     def log(self, text):
         """Append a line to the log from any thread.
@@ -109,7 +115,7 @@ class LogCtrl(wx.TextCtrl):
         sees: the solver's signal advice names a console this window does not
         have (sim.runcontrol.restate_signal_hint).
         """
-        text = runcontrol.restate_signal_hint(text)
+        text = self.policy.shown(runcontrol.restate_signal_hint(text))
         with self._lock:
             self._lines.append(text)
             if self._pending:
@@ -117,14 +123,16 @@ class LogCtrl(wx.TextCtrl):
             self._pending = True
         wx.CallAfter(self._flush)
 
-    def Clear(self):
-        """Empty the log (a run or a scan starting over), kept history and all.
-        Overrides wx.TextCtrl.Clear so there is one way to empty this control
-        and it can't leave the history behind to be rewritten by the next
-        trim. The diagnostics go with it: the standing line is about the run
-        that is starting, not the one before it."""
+    def Clear(self, policy=diagnostics.AS_WRITTEN):
+        """Empty the log (a run or a scan starting over), kept history and all,
+        and read what follows by ``policy``. Overrides wx.TextCtrl.Clear so
+        there is one way to empty this control and it can't leave the history
+        behind to be rewritten by the next trim. The diagnostics go with it:
+        the standing line is about the run that is starting, not the one
+        before it."""
         self._shown = []
         self._found = []
+        self.policy = policy
         super().Clear()
         self._announce()
 
@@ -134,7 +142,7 @@ class LogCtrl(wx.TextCtrl):
             self._pending = False
         if not self or not lines:  # control may be destroyed mid-run
             return
-        read = [(text, diagnostics.parse(text)) for text in lines]
+        read = [(text, diagnostics.parse(text, policy=self.policy)) for text in lines]
         fresh = [one for _text, one in read if diagnostics.loud_enough(one)]
         rows = [(text, diagnostics.loud_enough(one)) for text, one in read]
         self._shown.extend(rows)

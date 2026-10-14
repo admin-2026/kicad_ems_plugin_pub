@@ -204,7 +204,8 @@ function vizDonut(rows, opts = {}) {
 const PB_SECTION = "Power budget";
 
 // ---------- Power budget donut (fdtd::efficiency) ----------
-// One page panel (src/report/ReportPanels.hpp), drawn with vizDonut.
+// One page panel (src/ems/radiation/efficiency/EfficiencyPanel.hpp), drawn
+// with vizDonut.
 (function () {
 const CSS = `
 .pb-sub{font-size:12px;color:var(--ink-3);line-height:1.55;margin:-2px 0 8px}

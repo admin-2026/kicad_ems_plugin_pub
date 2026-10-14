@@ -18,8 +18,9 @@ carry no number of their own, see the ``step=`` arguments):
                   sliders here reshape it live; KiCad's own tools move it
                   anywhere and rotate it to feed from another side
                   (sections.AreaSection + area_marker.py)
-    3 · Speed     the Speed / accuracy slider (drives the Advanced toggles)
-    4 · Scan      radio buttons pick which of the design's geometry parameters
+    3 · Speed     the Speed / optimization slider (drives the Advanced toggles)
+    4 · Cell size the base cell: Auto, or a pinned size (sections.CellSizeSection)
+    5 · Scan      radio buttons pick which of the design's geometry parameters
                   is swept between its min/max; the wizard simulates each
                   candidate and scores S11 at the target frequency
                   (sections.ScanSection), keeping the best result — or, with
@@ -28,10 +29,10 @@ carry no number of their own, see the ``step=`` arguments):
                   candidate is solved for, and whether the solver finds its own
                   ground/source, are the knobs beside those buttons, shared
                   with the simulate view's run (sections.passknobs)
-    5 · Results   the scan's combined report / grid views, every candidate
+    6 · Results   the scan's combined report / grid views, every candidate
                   overlaid (sections.ScanResultsSection); opened by the scan
                   when it finishes and re-openable any time after
-    6 · Footprint a chosen geometry becomes a .kicad_mod in the project's
+    7 · Footprint a chosen geometry becomes a .kicad_mod in the project's
                   wizard folder and is placed on the board at its feed point,
                   ready to wire to the feed line. Its chooser offers the scan's
                   ranked candidates *and* one row for the shape the Scan
@@ -40,7 +41,7 @@ carry no number of their own, see the ``step=`` arguments):
                   session's: a finished one is saved in its folder
                   (design.scan_store) and read back when this page is shown
                   (sections.FootprintSection)
-    7 · Advanced  mesh / ports / materials — the same knobs the simulate view
+    8 · Advanced  mesh / ports / materials — the same knobs the simulate view
                   carries, grouped by function, kept in step through the shared
                   model; the Marker-layer picker among them, the User layer this
                   page's area marker and the simulate view's feed marker alike
@@ -70,6 +71,7 @@ import wx
 
 from ...emkit.gui.sections import (
     AdvancedSection,
+    CellSizeSection,
     IntroSection,
     LogSection,
     SpeedSection,
@@ -85,10 +87,11 @@ from ..sections import (
 from .designform import DesignFormPage
 from .host import WizardHost
 
-# The Ground-layer pick's name: the form's own key inside the Area section
-# (sections/area.py), and the last part of its key in the settings file, where
-# it lives in this designer's namespace (``settings_snapshot``).
-_GROUND = "ground_layer"
+# Which picks of the Area box are this design's rather than the board form's
+# -- the Ground layer and the nets the placed copper joins -- is the section's
+# own answer (``AreaSection.design_picks``); the keys it names are the form's
+# inside that section and the last part of the key in the settings file, where
+# they live in this designer's namespace (``settings_snapshot``).
 
 
 class DesignWizardPage(DesignFormPage):
@@ -118,20 +121,22 @@ class DesignWizardPage(DesignFormPage):
         self.form = PatternFreqSection(self, body, step=1)
         self.area = AreaSection(self, body, step=2)
         self.speed = SpeedSection(self, body, step=3)
-        self.scan = ScanSection(self, body, step=4)
+        self.cell_size = CellSizeSection(self, body, step=4)
+        self.scan = ScanSection(self, body, step=5)
         # The scan's combined views, between the scan that writes them and the
         # footprint step they justify; the scan section only tells it when a
         # fresh set landed (results.show_all).
-        self.results = ScanResultsSection(self, body, step=5)
-        self.footprint = FootprintSection(self, body, step=6)
+        self.results = ScanResultsSection(self, body, step=6)
+        self.footprint = FootprintSection(self, body, step=7)
         # Advanced is last (mesh / ports / materials); it reads form + speed, so
         # they are built first. It also builds the Marker-layer picker into its
         # Markers box -- the widget belongs to the area section, which is built
         # above (the pick itself is shared with the simulate view's feed
         # marker).
-        self.advanced = AdvancedSection(self, body, step=7)
+        self.advanced = AdvancedSection(self, body, step=8)
         self.speed.set_optimizations(self.advanced)
         self.speed.apply_default()
+        self.cell_size.attach()
         # The run log ends the scrolled body; point log_ctrl at it before the
         # sections read the board (on_shown -> area.refresh) and can log.
         self.log_section = LogSection(self, body)
@@ -195,32 +200,37 @@ class DesignWizardPage(DesignFormPage):
     # the model having carried them over -- the Marker-layer pick included) or
     # read off the board.
     def settings_snapshot(self):
-        """The scan rows, and the Ground-layer pick for a design that has one.
+        """The scan rows, and the Area box's design picks -- the Ground layer
+        for a design that has one, and the net each layer of placed copper
+        joins.
 
-        That pick rides the shared form like the feed picks do, but the page
-        that *persists* the shared form is the simulate view, whose marker
-        section has no such picker -- so a key nobody claims here is dropped on
-        the way to the file and the pick comes back as the default next launch.
-        It is saved in this designer's own namespace
-        (``ScanSection.settings_key`` -- ``scan.<design>.ground_layer``, beside
-        its rows) rather than as a form-wide key: the layer a design radiates
-        against is part of that design's setup, so a second one that wanted a
-        plane could name a different layer without overwriting this."""
+        Those ride the shared form like the feed picks do, but the page that
+        *persists* the shared form is the simulate view, whose marker section
+        has no such pickers -- so a key nobody claims here is dropped on the way
+        to the file and the pick comes back as the default next launch. They are
+        saved in this designer's own namespace (``ScanSection.settings_key`` --
+        ``scan.<design>.ground_layer``, beside its rows) rather than as
+        form-wide keys: the layer a design radiates against, and the net its
+        copper lands on, are part of that design's setup, so a second one could
+        name different ones without overwriting this."""
         data = self.scan.snapshot()
-        ground = self.area.ground_layer_name()
-        if ground:
-            data[self.scan.settings_key(_GROUND)] = ground
+        for key, value in self.area.design_picks().items():
+            if value:
+                data[self.scan.settings_key(key)] = value
         return data
 
     def settings_restore(self, data):
-        """The rows, then the area picks -- the Ground layer among them, read
-        out of this design's namespace and handed to the section under the
-        form's own name (the section ignores it when this design has no
-        picker). The feed readouts are re-derived after, as they are after any
-        restore of that section; nothing on the board is reshaped."""
+        """The rows, then the area picks -- the Ground layer and the nets among
+        them, read out of this design's namespace and handed to the section
+        under the form's own names (it ignores the ones this design has no
+        picker for). The feed readouts are re-derived after, as they are after
+        any restore of that section; nothing on the board is reshaped."""
         self.scan.restore(data)
-        ground = data.get(self.scan.settings_key(_GROUND))
-        self.area.restore(dict(data, ground_layer=ground) if ground else data)
+        picks = {
+            key: data.get(self.scan.settings_key(key))
+            for key in self.area.design_picks()
+        }
+        self.area.restore(dict(data, **{k: v for k, v in picks.items() if v}))
         self.area.feed_sync_labels()
 
     @property
@@ -230,6 +240,13 @@ class DesignWizardPage(DesignFormPage):
         views and a run's land in the same windows. Every page exposes
         ``viewers``, so a section never has to know which page owns it."""
         return self.simulate.viewers
+
+    def pass_dir(self, board):
+        """Where this page's scans are kept: its design's own folder
+        (``simulate.scan_dir``), which the Results box lists."""
+        from ...emkit.sim import simulate
+
+        return simulate.scan_dir(board, self.design.key)
 
     # --- shared design form (gui.model, one view per page) --------------------
     # The snapshot/restore pair itself is designform.DesignFormPage's; this page

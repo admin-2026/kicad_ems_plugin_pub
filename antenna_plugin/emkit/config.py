@@ -36,8 +36,10 @@ so by overriding that key, which is not a branch either.
 """
 
 import os
+import re
 
 from .. import product
+from . import airfaces, choices, settingsdoc
 
 # The cell/ceiling pair's own module -- stdlib-only like this one, and the
 # single place those two keys and the rules between them are written down (the
@@ -79,7 +81,7 @@ _DEFAULTS = {
     "copper_model": "sheet",
     "conformal": True,
     "fpattern_ghz": 2.45,
-    "time_ns": 0.0,  # 0 = auto: run until the port rings down
+    "time_ns": 0.0,  # 0 = auto: until the ports ring down (pulse) / settle (cw)
     "steps": 0,
     "threads": 0,  # 0 = auto-tune over the run's first steps
     "fmax_ghz": 0.0,  # 0 = auto: 1.6 * fpattern
@@ -107,6 +109,9 @@ _DEFAULTS = {
     # drawn width rather than across one rounded up to whole raster steps.
     "copper_cells": 2,
     "margin_mm": 0.0,  # 0 = auto: lambda_air(fpattern) / 8
+    # {face: mm} overriding margin_mm on the faces it names (airfaces); empty
+    # writes no block, and every face takes margin_mm.
+    "margin_faces_mm": {},
     "coarse_air": True,
     "air_cell_mm": 0.0,  # 0 = auto: lambda_air(fmax) / 15
     "mesh_ratio": 0.0,  # 0 = auto: 1.5
@@ -129,14 +134,17 @@ _DEFAULTS = {
     # comparable, an unattended batch that should fail rather than answer at
     # another resolution.
     "mesh_fit_cell": True,
-    "boundary": "pml",
+    # Mur, like every form the window writes (SPEED_DEFAULT sits on it): the
+    # cheap boundary is what a run gets unless it asks for CPML. A hand-edited
+    # YAML that leaves the key out now means the same run the GUI would make.
+    "boundary": "mur",
     # Feature refinement is expensive and reserved for the top accuracy tier
     # (see options.SPEED_PRESETS); off by default so a GUI run below the
     # top stop, the wizard scan and hand-edited YAMLs all skip it unless asked.
     "refine_xy": False,
     # Adaptive rastering: mesh the copper in three cell-size bands by flood-fill
     # path distance from the feed gap, so a large layout spends resolution near
-    # the RF current. Off by default; the Speed/accuracy slider's fastest stops
+    # the RF current. Off by default; the Speed / optimization slider's fastest stops
     # turn it on. adaptive_n
     # is the Primary-band reach in wavelengths -- no runner default (write_yaml
     # only emits it when adaptive is on), so this positive value is what an
@@ -177,11 +185,51 @@ _DEFAULTS = {
     # (markergeom.align_rotation_deg), so the driven trace is always
     # axis-aligned in the simulation.
     "rotation_deg": 0.0,
+    # Whether that angle is worked out from the board's markers at all. The
+    # one knob here the runner never sees: it is read where rotation_deg is
+    # derived (runjob.apply_ports, the wizard scan) rather than written into
+    # the YAML, so it lives beside the key it decides instead of in a table of
+    # its own. On -- a marker the user rotated off a grid axis is simulated
+    # on-grid, which is what makes a diagonal feed a straight line in the
+    # lattice instead of a staircase. Off simulates the board exactly as
+    # drawn, whatever the markers point at: for an A/B against the staircase,
+    # or for a board whose result must be comparable to one run before this
+    # existed. It never applies when the ports disagree about an axis --
+    # markergeom.common_align_rotation_deg answers 0 there whatever this says.
+    "auto_rotate": True,
     # Extra bare-JSON data dump. pcb_data.js (window.FDTD) is
     # always written; output_json: true additionally writes pcb_data.json (a
     # bare object for scripts -- the wizard scan reads it for scoring) and
     # pcb_grid.json. Off by default (js only).
     "output_json": False,
+    # Also write the S-parameters as Touchstone (pcb.s1p for the antenna's
+    # S11, scattering.sNp for a sweep -- plus scattering_mixed.sNp with
+    # differential pairs). On by default; a run whose S the format cannot
+    # carry (touchstone_problem) writes none and says why instead.
+    "output_snp": True,
+    # What drives the port: `pulse` (the broadband pulse, the whole band) or
+    # `cw` (a continuous wave at fpattern_ghz alone, run until steady) --
+    # choices.EXCITATION. Written on the port entry by the flow
+    # (``excitation_extra``); a sweep picks per port instead.
+    "excitation": choices.EXCITATION.default,
+    # Record the wave animation: the solve's field on one slice of the board,
+    # written beside the dumps as <flow>_wave*.js for the viewer's wave.html.
+    # Not a key of the emitted file -- it decides whether a feed port carries
+    # a `wave:` line (``wave_extra``), and that line is the runner's whole
+    # switch. Off by default: the frames are held in memory for the whole run.
+    "wave": False,
+    # What it records and where, the two halves of the `wave:` line
+    # (choices.WAVE_FIELD / WAVE_REGION -- the product says which a fresh
+    # form starts on); for the `board` region, which dielectric gap
+    # (wave_layer: the copper above it, blank = the one next to each port's
+    # own copper); and the memory the frames may take. That one is a ceiling,
+    # never an allocation -- the frames take what the run records -- and 1 GB
+    # rather than the runner's own 128 MB, so a long ring-down or a 3D volume
+    # is kept whole: written whenever a run records.
+    "wave_field": choices.WAVE_FIELD.default,
+    "wave_region": choices.WAVE_REGION.default,
+    "wave_layer": "",
+    "wave_budget_mb": 1024.0,
     # A ceiling on the z cell of every dielectric slab, not the cell itself:
     # 0 = no ceiling, and each slab is then sized from its own thickness and
     # its own permittivity. Set it only to bound a whole stackup from above;
@@ -209,7 +257,7 @@ _DEFAULTS = {
     # much longer), which is what serving an edge inside a uniform band costs --
     # and a fed trace always sits in one. The driven cell moves with the rest,
     # so the feed gap the run reports is the one the mesh built rather than the
-    # one it was asked for (MESH-026/027). Nothing the Speed/accuracy slider
+    # one it was asked for (MESH-026/027). Nothing the Speed / optimization slider
     # drives: the mesh is the same size either way. False reproduces the
     # un-nudged lattice, and its gap, exactly (an A/B, a bisect) -- the Advanced
     # pane's own checkbox.
@@ -230,6 +278,38 @@ def kv(key, val):
     """One ``key: value`` config line -- the one helper a subclass's own
     block needs."""
     return f"{key}: {_scalar(val)}"
+
+
+# A line that sets a key -- top-level, in a block, or opening a list entry.
+_KEY_LINE = re.compile(r"(?P<indent>\s*)(?:- )?(?P<key>\w+):")
+
+
+def _annotated(lines):
+    """``lines`` with each knob's entry in the settings reference as a comment
+    above its first line (settingsdoc.comment) -- once per key, so the second
+    port of a sweep does not repeat what the first one said. A block writes
+    bare ``key: value`` lines and leaves explaining them to the page."""
+    out, seen, block = [], set(), ""
+    for line in lines:
+        match = _KEY_LINE.match(line)
+        if match:
+            key = match["key"]
+            if not match["indent"]:
+                block = key
+            elif f"{block}.{key}" in settingsdoc.rows():
+                # An entry of a block with rows of its own, named the way the
+                # window's field is (margin_faces_mm.x_lo).
+                key = f"{block}.{key}"
+            if key not in seen:
+                seen.add(key)
+                out += settingsdoc.comment(key, match["indent"])
+        out.append(line)
+    return out
+
+
+def _ideal_source(resistance):
+    """Whether ``port_resistance`` asks for an ideal source ('inf')."""
+    return str(resistance).strip().lower() in ("inf", "none")
 
 
 def _reject_negatives(p, keys):
@@ -384,18 +464,24 @@ class ConfigWriter:
 
     # --- the file ---------------------------------------------------------
     def write(self, yaml_path):
-        """Write the config to *yaml_path*; returns the outdir written into it."""
+        """Write the config to *yaml_path*; returns its ``notes`` -- what the
+        run was asked for and will not write, a line each for the run log."""
         self.yaml_dir = os.path.dirname(os.path.abspath(yaml_path))
         self.outdir = self.p.get("outdir") or self.yaml_dir
         self.validate()
         self.stackup = _apply_overrides(self.stack.get("stackup") or [], self.p)
 
         lines = [line for block in self.BLOCKS for line in getattr(self, block)()]
-        text = "\n".join(lines) + "\n"
+        text = "\n".join(_annotated(lines)) + "\n"
         os.makedirs(self.yaml_dir, exist_ok=True)
         with open(yaml_path, "w", encoding="utf-8") as handle:
             handle.write(text)
-        return self.outdir
+        return self.notes()
+
+    def notes(self):
+        """What the run was asked for and will not write, as lines to show."""
+        why = self.touchstone_problem()
+        return [f"Touchstone not written: {why}"] if why else []
 
     def validate(self):
         """What no flow can run without. Raises RuntimeError naming the field.
@@ -420,7 +506,13 @@ class ConfigWriter:
             )
         _reject_negatives(
             self.p,
-            ("mesh_budget_gb", "min_raster_mm", "auto_ground_radius_mm", "cell_max_mm"),
+            (
+                "mesh_budget_gb",
+                "min_raster_mm",
+                "auto_ground_radius_mm",
+                "cell_max_mm",
+                "wave_budget_mb",
+            ),
         )
         # The cell and its ceiling are a range, and two ways of typing them are
         # not one: a start above the ceiling (no cell satisfies both) and a
@@ -439,6 +531,24 @@ class ConfigWriter:
         )
         if clash:
             raise RuntimeError(clash)
+        why = self.wave_problem()
+        if why:
+            raise RuntimeError(why)
+        # With several ports, the ones a solve does not drive are terminated
+        # in port_resistance, so an ideal source leaves them open (the
+        # runner's CFG-053). True of every flow; said here, naming the field.
+        count = self.port_count()
+        if count > 1 and _ideal_source(self.p["port_resistance"]):
+            raise RuntimeError(
+                f"Port impedance: '{self.p['port_resistance']}' is an ideal "
+                f"source, and a run with {count} ports needs a finite one (Ω) "
+                "— every port a solve does not drive is terminated in it"
+            )
+
+    def port_count(self):
+        """How many ``feed_ports:`` entries this run writes. One here; a flow
+        with several overrides it."""
+        return 1
 
     def rel(self, path):
         """*path* relative to the config's own folder."""
@@ -448,7 +558,8 @@ class ConfigWriter:
     def header(self):
         return [
             f"config_version: {self.CONFIG_VERSION}",
-            f"# generated by {product.PACKAGE}/config.py",
+            f"# generated by {product.PACKAGE}/config.py; the comment above a",
+            "# setting is its entry in the Settings reference (About > Documentation)",
         ]
 
     def geometry(self):
@@ -478,6 +589,16 @@ class ConfigWriter:
         for key in ("vias", "npth"):
             if self.gerbers.get(key):
                 lines.append(kv(key, self.rel(self.gerbers[key])))
+        # The frame the log names positions in: KiCad's. The gerbers are
+        # plotted with the aux origin off (``sim.simulate``), so a gerber point
+        # is KiCad's (x, -y) about the same (0, 0) -- y mirrored, no offset.
+        # Printed text only; every position above and below stays gerber mm.
+        lines += [
+            "# Positions the log prints read as KiCad's (y down, same origin).",
+            kv("report_y", "down"),
+            kv("report_origin_x_mm", 0.0),
+            kv("report_origin_y_mm", 0.0),
+        ]
         return lines
 
     def stackup_block(self):
@@ -548,7 +669,6 @@ class ConfigWriter:
             "",
             "# --- simulation parameters ---",
             kv("outdir", self.rel(self.outdir)),
-            "# 0 = auto: run until the port rings down (steps wins if both set)",
             kv("time_ns", float(p["time_ns"])),
             kv("steps", int(p["steps"])),
             kv("threads", int(p["threads"])),
@@ -568,25 +688,14 @@ class ConfigWriter:
         p = self.p
         lines = [
             kv("cell_mm", float(p["cell_mm"])),
-            "# 0 = no ceiling. A third term in the min above, never a target: the",
-            "# base cell a run builds -- including one the budget re-mesh below",
-            "# lands on -- is never coarser than this, and a ceiling above the cell",
-            "# the rule already picked does nothing (MESH-029 refuses a re-mesh",
-            "# that would land past it)",
             kv("cell_max_mm", float(p["cell_max_mm"])),
-            "# N of the auto cell's copper term: cell <= driven copper / N",
             kv("copper_cells", int(p["copper_cells"])),
             kv("margin_mm", float(p["margin_mm"])),
+            *airfaces.lines(p["margin_faces_mm"]),
             kv("coarse_air", bool(p["coarse_air"])),
             kv("air_cell_mm", float(p["air_cell_mm"])),
             kv("mesh_ratio", float(p["mesh_ratio"])),
-            "# 0 = auto: a fraction of this machine's RAM. Priced before anything",
-            "# per-cell is allocated, so an oversized lattice is caught before it is",
-            "# built rather than by the OOM killer half way through.",
             kv("mesh_budget_gb", float(p["mesh_budget_gb"])),
-            "# what a lattice over that budget does: true re-resolves the whole run",
-            "# at the finest cell_mm that fits (once, warning MESH-028); false",
-            "# refuses it (MESH-014) and names the same cell instead",
             kv("mesh_fit_cell", bool(p["mesh_fit_cell"])),
             kv("rotation_deg", float(p["rotation_deg"])),
             kv("substrate_cell_mm", float(p["substrate_cell_mm"])),
@@ -608,10 +717,6 @@ class ConfigWriter:
             # Post-mesh nudging, unconditional -- unlike the refine knobs above
             # it needs nothing else turned on, and with refine_xy on it simply
             # runs on the refined mesh.
-            "# slide the built lattice's nodes onto axis-aligned material edges --",
-            "# copper first, then the board outline; no node created or deleted,",
-            "# so the cells and the memory don't move (dt may give up to 5%, and",
-            "# the driven cell moves too, so the feed gap is what got built)",
             kv("mesh_nudge", bool(p["mesh_nudge"])),
             # Adaptive rastering. adaptive_n has no runner default, and an
             # adaptive_n without adaptive: true is a config error, so emit the
@@ -624,12 +729,8 @@ class ConfigWriter:
             lines.append(kv("adaptive_n", float(p["adaptive_n"])))
         lines += [
             kv("auto_ground", bool(p["auto_ground"])),
-            "# 0 = derive the strap search's disk from the port (half the feed gap",
-            "# + two run limits + a trace width)",
             kv("auto_ground_radius_mm", float(p["auto_ground_radius_mm"])),
             kv("ground_check", p["ground_check"]),
-            "# floor for the ground check's copper-connectivity raster, not the mesh;",
-            "# 0 = auto: min(0.1 mm, narrowest fed trace / 2)",
             kv("min_raster_mm", float(p["min_raster_mm"])),
         ]
         return lines
@@ -640,13 +741,39 @@ class ConfigWriter:
         data dump a second time as bare JSON, which is a different file, not a
         different deliverable."""
         data, grid = product.DUMPS
+        snp = bool(self.p["output_snp"]) and not self.touchstone_problem()
         return [
             "",
-            f"# --- outputs to write. Both dumps ({data}.js, {grid}.js) are",
-            "# always written; output_json asks for the data one as bare JSON too.",
+            f"# --- outputs. Both dumps ({data}.js, {grid}.js) are always written ---",
             kv("output_json", bool(self.p["output_json"])),
+            *(f"# {note}" for note in self.notes()),
+            kv("output_snp", snp),
+            *self.wave_budget(),
             "",
         ]
+
+    def touchstone_problem(self):
+        """Why this run's S cannot be written as Touchstone, or None. The tick
+        is on by default, so a run the format cannot carry is not refused: it
+        writes no .sNp and says why (``notes``). Here the one every flow
+        shares -- an ideal source leaves S no reference (the runner's
+        CFG-051); a flow with more to say overrides this and calls up first."""
+        if not self.p["output_snp"]:
+            return None
+        if _ideal_source(self.p["port_resistance"]):
+            return (
+                f"the port is an ideal source (port resistance "
+                f"'{self.p['port_resistance']}'), so S has no reference to be "
+                "written against — give the port a finite resistance"
+            )
+        return None
+
+    def wave_budget(self):
+        """The wave animation's memory cap, on a run that records one."""
+        mb = float(self.p["wave_budget_mb"])
+        if not (self.p["wave"] and mb > 0):
+            return []
+        return [kv("wave_budget_mb", mb)]
 
     def ports(self):
         """The ``feed_ports:`` list -- one entry per port, in port order.
@@ -658,12 +785,42 @@ class ConfigWriter:
         """
         raise NotImplementedError
 
-    def port_entry(self, point, layer):
+    def port_list(self, ports, extra_for, title="feed ports", before=()):
+        """The ``feed_ports:`` block: its heading, the port-wide
+        ``feed_snap_to_center``, ``before`` (a flow's own top-level lines
+        that belong with its ports) and one ``port_entry`` per port of
+        ``ports``, in order.
+
+        Each port sits on its own ``layer`` when it names one, else on the
+        form's pick for that port (``port<n>_layer``, a Ports box row), else
+        on ``feed_layer``, else on the top foil. ``extra_for(n, port, layer)`` is
+        what port ``n`` is past where it is -- the flow's ``extra`` for
+        ``port_entry``."""
+        default_layer = self.p.get("feed_layer") or self.top_copper()
+        lines = [
+            f"# --- {title} (point + direction; the runner infers the trace) ---",
+            kv("feed_snap_to_center", bool(self.p["feed_snap_to_center"])),
+            *before,
+            "feed_ports:",
+        ]
+        for n, port in enumerate(ports, start=1):
+            layer = port.get("layer") or self.p.get(f"port{n}_layer") or default_layer
+            lines += self.port_entry(port, layer, extra_for(n, port, layer))
+        return lines
+
+    def port_entry(self, point, layer, extra=()):
         """One ``feed_ports`` entry: a point + direction on a copper layer.
 
         *point* is the ``{"x", "y", "dir_x", "dir_y"}`` dict a placed marker
         (``feed_marker.feed_dict``) or a wizard produces; *layer* is the copper
         foil it sits on, by its stackup entry name (e.g. ``F_Cu``).
+
+        *extra* is ``(key, value)`` pairs appended after those five -- what a
+        port is, past where it is. The five above are every flow's, and are
+        written here because a point on a copper foil means the same thing
+        whatever is driving it; anything else a runner lets a port say belongs
+        to the flow that says it, and arrives through here rather than by a
+        second emitter. This class never learns what those keys mean.
         """
         fields = (
             ("x_mm", float(point["x"])),
@@ -671,6 +828,7 @@ class ConfigWriter:
             ("layer", layer),
             ("dir_x", float(point["dir_x"])),
             ("dir_y", float(point["dir_y"])),
+            *extra,
         )
         lines = []
         prefix = "  - "
@@ -678,6 +836,65 @@ class ConfigWriter:
             lines.append(f"{prefix}{key}: {_scalar(value)}")
             prefix = "    "
         return lines
+
+    def wave_extra(self, layer):
+        """The ``wave:`` line of a recorded port on ``layer``, as ``extra``
+        for ``port_entry`` -- ``()`` when the run records no animation.
+
+        ``<field> <where>``, both picked in Advanced > Animation. ``volume``
+        and ``along`` are the runner's own words (the whole space inside the
+        absorber; the vertical cut containing this port's feed, whichever axis
+        the rotation left it on). ``board`` is this side's: the dielectric gap
+        under the copper ``wave_layer`` names (``wave_layers`` says which may),
+        or, with none named, the one next to the port's own foil -- under it,
+        except on the bottom foil, where the only dielectric is above it (the
+        runner refuses a slice with none, WAVE-003).
+        """
+        if not self.p["wave"]:
+            return ()
+        field, region = self.p["wave_field"], self.p["wave_region"]
+        if region != "board":
+            return (("wave", f"{field} {region}"),)
+        if self.p["wave_layer"]:
+            return (("wave", f"{field} under {self.p['wave_layer']}"),)
+        names = [name for name, _path in self.gerbers["copper"]]
+        side = "over" if len(names) > 1 and layer == names[-1] else "under"
+        return (("wave", f"{field} {side} {layer}"),)
+
+    @staticmethod
+    def excitation_extra(kind):
+        """The ``excitation:`` line of a driven port, as ``extra`` for
+        ``port_entry``. Always spelled out, ``pulse`` too, so the run's
+        config.yaml says what drove it. A receiving port gets none -- the
+        runner refuses one there (CFG-050) -- which is the flow's to know."""
+        if kind not in choices.EXCITATION.values():
+            raise RuntimeError(
+                f"Excitation: '{kind}' is not one of "
+                f"{', '.join(choices.EXCITATION.values())}"
+            )
+        return (("excitation", kind),)
+
+    def wave_layers(self):
+        """The coppers a `board` slice may be named by: each with dielectric
+        under it -- every foil but the bottom one, or the only one."""
+        names = [name for name, _path in self.gerbers["copper"]]
+        return names[:-1] or names
+
+    def wave_problem(self):
+        """Why the animation's layer cannot be recorded, or None: a
+        ``wave_layer`` that is not a copper of this board with dielectric under
+        it (the runner's WAVE-002 / WAVE-003, asked before a mesh is built)."""
+        layer = self.p["wave_layer"]
+        if not (self.p["wave"] and self.p["wave_region"] == "board" and layer):
+            return None
+        if layer in self.wave_layers():
+            return None
+        return (
+            f"Animation layer: {layer} has no dielectric under it on this board "
+            f"— pick one of {', '.join(self.wave_layers())} (the slice is the "
+            "dielectric under that copper), or leave it blank for the one next "
+            "to the feed's copper"
+        )
 
     def top_copper(self):
         """The name of the board's top copper foil -- the default port layer."""

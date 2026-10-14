@@ -61,7 +61,14 @@ def test_no_package_imports_a_name_one_of_its_modules_already_has():
             continue
         pkg = path.parent
         siblings = {p.stem for p in pkg.glob("*.py")} - {"__init__"}
-        siblings |= {d.name for d in pkg.iterdir() if (d / "__init__.py").is_file()}
+        siblings |= {
+            d.name
+            for d in pkg.iterdir()
+            # A build tree carries caches beside the source; they are never
+            # importable, and reading inside one is how this walk trips over a
+            # stale one.
+            if d.name != "__pycache__" and (d / "__init__.py").is_file()
+        }
         for node in ast.walk(ast.parse(path.read_text(encoding="utf-8"))):
             # Only a module-level import binds a name for the package's life.
             if not isinstance(node, ast.ImportFrom) or node.col_offset:

@@ -392,6 +392,32 @@ def test_rotated_area_marker_rotates_copper_and_config():
             assert "G36*" in gbr
 
 
+def test_auto_rotation_off_keeps_the_rotated_copper_but_not_the_turn():
+    # The Advanced tick (config ``auto_rotate``) off: the candidate still goes
+    # onto the board where the marker says -- the splice is the drawing -- and
+    # the run simulates it there, on the board's own axes, staircase and all.
+    import math
+
+    spec = dict(_SPEC, n=2, rot_deg=30.0, pivot=(30.0, 10.0))
+    base = dict(_BASE, auto_rotate=False)
+    with tempfile.TemporaryDirectory() as td:
+        exe, gerbers = _setup(td)
+        results = wizard_scan.run_scan(
+            exe, gerbers, _STACK, base, spec, os.path.join(td, "wizard")
+        )
+        assert results
+        for r in results:
+            out = pathlib.Path(r["outdir"])
+            yaml = (out / "pcb.yaml").read_text(encoding="utf-8")
+            assert "rotation_deg: 0.0" in yaml
+            # ...and everything else is where the rotated marker put it: the
+            # feed still points along the turned area's edge, and the spliced
+            # copper is still the rotated shape.
+            assert f"dir_x: {round(math.sin(math.radians(30)), 4)}" in yaml
+            assert f"dir_y: {round(math.cos(math.radians(30)), 4)}" in yaml
+            assert "G36*" in (out / "antenna_copper.gbr").read_text(encoding="utf-8")
+
+
 def test_a_second_design_scans_through_the_same_driver():
     # The inverted-F: same driver, same spec shape, its own parameters. The
     # candidates carry the design's metrics (a folded arm, not a stem/arm
@@ -798,6 +824,33 @@ def test_scan_cancel_between_candidates():
             assert False, "expected ScanCancelled"
         except wizard_scan.ScanCancelled:
             pass
+
+
+def test_a_cancelled_scan_keeps_the_candidates_that_finished():
+    """Decision D3: minutes of solve are not thrown away. The rows that
+    finished come back on the cancel, ranked, and are saved beside the runs
+    -- as the si sweep has always done (``sweep.SweepCancelled.results``)."""
+    with tempfile.TemporaryDirectory() as td:
+        exe, gerbers = _setup(td)
+        work = pathlib.Path(td) / "wizard"
+        finished = []
+        try:
+            wizard_scan.run_scan(
+                exe,
+                gerbers,
+                _STACK,
+                _BASE,
+                _SPEC,
+                str(work),
+                on_result=finished.append,
+                should_stop=lambda: len(finished) >= 2,
+            )
+            assert False, "expected ScanCancelled"
+        except wizard_scan.ScanCancelled as stop:
+            kept = stop.results
+        assert len(kept) == 2, kept
+        saved = scan_store.load(work, _SPEC["design"])
+        assert saved is not None and saved.results == kept
 
 
 def test_scan_survives_a_failing_candidate():

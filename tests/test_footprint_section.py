@@ -29,13 +29,18 @@ sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent))
 import wx_stub  # noqa: F401,E402  (installs wx / pcbnew)
 from bare_package import load, run_module_tests  # noqa: E402
 
+pcbnew = sys.modules["pcbnew"]  # wx_stub's
+
+placement = load("design.placement")
 registry = load("design.registry")
 scan_store = load("design.scan_store")
 scoring = load("design.scoring")
 wizard_scan = load("design.wizard_scan")
 scan_section = load("gui.sections.scan")
 footprint_section = load("gui.sections.footprint")
+candidates = load("emkit.gui.candidates")
 simulate = load("emkit.sim.simulate")
+num = load("emkit.kicad.modtext").num
 
 wx = wx_stub.wx
 F0 = 2.45
@@ -48,13 +53,18 @@ class _Application:
 
 
 class _Host:
-    """The wizard sections' facade (pages.host.WizardHost), stubbed."""
+    """The wizard sections' facade (pages.host.WizardHost), stubbed. The Feed
+    layer is a constructor argument because it is a placement input: it decides
+    which copper the antenna is written on."""
+
+    def __init__(self, feed_layer="F_Cu"):
+        self.feed_layer = feed_layer
 
     def target_freq_ghz(self, default=None):
         return F0
 
     def feed_layer_name(self):
-        return "F_Cu"
+        return self.feed_layer
 
     def current_application(self):
         return _Application()
@@ -62,7 +72,17 @@ class _Host:
 
 class _Area:
     """The Area section's contribution: a decoded marker sized to the design's
-    own starter area, on-grid, feeding from the bottom edge."""
+    own starter area, on-grid, feeding from the bottom edge -- and its Net
+    pickers, which are read at placement time and default to nothing picked."""
+
+    feed_net = ""
+    ground_net = ""
+
+    def feed_net_name(self):
+        return self.feed_net
+
+    def ground_net_name(self):
+        return self.ground_net
 
     def __init__(self, design):
         w, h = design.area_hint_mm(F0)
@@ -97,10 +117,12 @@ class _Board:
 class _Page:
     """Just what the two sections read off their page."""
 
-    def __init__(self, design):
+    ground_layer = "B_Cu"
+
+    def __init__(self, design, feed_layer="F_Cu"):
         self.design = design
         self.scroll = object()
-        self.host = _Host()
+        self.host = _Host(feed_layer)
         self.area = _Area(design)
         self.log_ctrl = None
         self.lines = []
@@ -118,6 +140,13 @@ class _Page:
     def refresh_area_checks(self):
         self.area_check_refreshes += 1
 
+    def ground_layer_name(self):
+        # The Area box's pick: a plane on the bottom copper for the design
+        # that radiates against one, nothing for the designs that don't. The
+        # layer is settable, because a plane on a face and a plane between them
+        # are placed as different copper (a pad / filled zones).
+        return self.ground_layer if self.design.needs_ground_plane else ""
+
 
 class _Placed:
     """A stand-in for footprints.place: records the .kicad_mod it was asked to
@@ -126,7 +155,7 @@ class _Placed:
     def __init__(self):
         self.calls = []
 
-    def __call__(self, board, text, name, at_mm, lib_dir, rot_deg=0.0):
+    def __call__(self, board, text, name, at_mm, lib_dir, rot_deg=0.0, nets=None):
         self.calls.append(
             {
                 "text": text,
@@ -134,9 +163,10 @@ class _Placed:
                 "at": at_mm,
                 "rot": rot_deg,
                 "lib_dir": lib_dir,
+                "nets": nets,
             }
         )
-        return f"/tmp/antenna.pretty/{name}.kicad_mod"
+        return f"/tmp/antenna.pretty/{name}.kicad_mod", f"kiid{len(self.calls)}"
 
 
 class _Problem:
@@ -175,7 +205,7 @@ def _pick_current(scanned, current):
 
 
 @contextlib.contextmanager
-def _bench(design, problems=(), confirm=True, pick=_pick_current):
+def _bench(design, problems=(), confirm=True, pick=_pick_current, feed_layer="F_Cu"):
     """A bench for ``design``. The board write, the overlap check, its dialog
     and the chooser are stubbed *for the duration of the with-block only*: they
     are real shared modules other test files drive (markers.area_checks has its
@@ -184,20 +214,30 @@ def _bench(design, problems=(), confirm=True, pick=_pick_current):
     ``pick(scanned, current)`` stands in for the user's row: the chooser is not
     built here (it is a wx.Dialog with two list controls), only what it was
     offered and what came back are."""
-    page = _Page(design)
+    page = _Page(design, feed_layer)
     page.scan = scan_section.ScanSection(page, wx.BoxSizer())
     page.scan.seed_from_freq()
     section = footprint_section.FootprintSection(page, wx.BoxSizer())
     placed, dialogs = _Placed(), []
 
     class _Dialog:
-        def __init__(self, parent, design, scanned, suggested, current, reason=""):
+        """The core's chooser without its list controls, so what the real
+        ``candidates.choose`` does around it — the lone-row shortcut, a closed
+        dialog placing nothing — is still under test. Records what the dialog
+        was offered: the two tables' payloads, and the sentence a table with no
+        rows shows in its place."""
+
+        def __init__(self, parent, title, intro, columns, tables, selected=None):
+            scanned = [row.payload for row in tables[0].rows]
+            current = tables[1].rows[0].payload if tables[1].rows else None
             dialogs.append(
                 {
                     "scanned": scanned,
-                    "suggested": suggested,
+                    "suggested": selected.row if selected is not None else None,
                     "current": current,
-                    "reason": reason,
+                    "reason": "" if current is not None else tables[1].empty,
+                    "columns": columns,
+                    "tables": tables,
                 }
             )
             self.choice = pick(scanned, current)
@@ -208,27 +248,31 @@ def _bench(design, problems=(), confirm=True, pick=_pick_current):
         def Destroy(self):
             pass
 
+    # Patched on the modules the placement really calls, not on the section:
+    # the section places through design.placement now, shared with the command
+    # line, and a stub on a name the section merely imported would be a stub
+    # nothing reaches.
     saved = (
-        footprint_section.footprints.place,
-        footprint_section.area_checks.antenna_problems,
-        footprint_section.CandidateDialog,
+        placement.footprints.place,
+        placement.problems,
+        candidates.ChooserDialog,
         getattr(wx, "MessageBox", None),
     )
-    footprint_section.footprints.place = placed
-    footprint_section.area_checks.antenna_problems = lambda *a, **k: list(problems)
-    footprint_section.CandidateDialog = _Dialog
+    placement.footprints.place = placed
+    placement.problems = lambda *a, **k: list(problems)
+    candidates.ChooserDialog = _Dialog
     wx.MessageBox = lambda *a, **k: wx.YES if confirm else wx.NO
-    scan_section.pcbnew.GetBoard = _Board
+    pcbnew.GetBoard = _Board
     try:
         yield _Bench(page, section, placed, dialogs)
     finally:
         (
-            footprint_section.footprints.place,
-            footprint_section.area_checks.antenna_problems,
-            footprint_section.CandidateDialog,
+            placement.footprints.place,
+            placement.problems,
+            candidates.ChooserDialog,
             wx.MessageBox,
         ) = saved
-        scan_section.pcbnew.GetBoard = lambda: None
+        pcbnew.GetBoard = lambda: None
 
 
 def _scanned_results(design, page, count=3):
@@ -239,7 +283,8 @@ def _scanned_results(design, page, count=3):
         {
             "design": design,
             "f0_ghz": F0,
-            "feed_layer": "F_Cu",
+            "feed_layer": page.host.feed_layer_name(),
+            "ground_layer": page.ground_layer_name(),
             "band_ghz": [2.4, 2.4835],
             "impedance_ohm": 50.0,
             "return_loss_db": 10.0,
@@ -258,6 +303,7 @@ def _scanned_results(design, page, count=3):
                 "values": values,
                 "geom": dict(geo.metrics),
                 "f_res_ghz": F0,
+                "f_res_matched": True,
                 "s11_db": -20.0,
                 "bw_mhz": 200.0,
                 "r_ohm": 50.0,
@@ -284,7 +330,7 @@ def _with_saved_results(bench, design, count=3, when=WHEN):
     run."""
     results, ctx = _with_results(bench, design, count)
     saved = scan_store.Saved(results, ctx, when, "/tmp/wizard/scan.json")
-    bench.page.scan.saved_scan = lambda: saved
+    bench.page.scan.saved = lambda: saved
     return results, ctx
 
 
@@ -335,7 +381,7 @@ def test_the_current_row_is_the_shape_the_preview_draws():
             assert current.row["geom"] == dict(geo.metrics), design.key
             # ... and that is what was placed, at its own feed point.
             call = bench.placed.calls[0]
-            assert call["name"] == footprint_section.footprints.item_name(
+            assert call["name"] == placement.footprints.item_name(
                 design, F0, geo.total_mm
             ), design.key
             assert call["at"] == geo.feed and call["rot"] == 0.0, design.key
@@ -382,17 +428,14 @@ def test_a_lone_scanned_candidate_still_places_straight_away():
     """The one shortcut kept: with nothing to choose between (no placeable
     current shape, one result), the chooser is not worth a click."""
 
-    class _NoMarker:
+    class _NoMarker(_Area):
         def spec(self):
             raise RuntimeError("place the area marker first")
-
-        def _markers(self):
-            return []
 
     design = registry.DESIGNS[0]
     with _bench(design) as bench:
         _with_results(bench, design, count=1)
-        bench.page.area = _NoMarker()
+        bench.page.area = _NoMarker(design)
         bench.section.on_place()
         assert bench.dialogs == []
         assert len(bench.placed.calls) == 1
@@ -424,9 +467,7 @@ def test_a_saved_candidate_places_exactly_as_a_fresh_one():
         bench.section.on_place()
         geo = design.solve(ctx["area"], ctx["edge"], ctx["frac"], results[0]["values"])
         call = bench.placed.calls[0]
-        assert call["name"] == footprint_section.footprints.item_name(
-            design, F0, geo.total_mm
-        )
+        assert call["name"] == placement.footprints.item_name(design, F0, geo.total_mm)
         assert call["at"] == geo.feed
 
 
@@ -594,7 +635,7 @@ def test_the_overlap_warning_guards_the_unsimulated_row_too():
     with _bench(design, problems=[_Problem()], confirm=False) as bench:
         bench.section.on_place()
         assert bench.placed.calls == []
-        assert "overlaps existing" in bench.status
+        assert bench.status == bench.section._REFUSED
 
     with _bench(design, problems=[_Problem()], confirm=True) as bench:
         bench.section.on_place()
@@ -603,14 +644,140 @@ def test_the_overlap_warning_guards_the_unsimulated_row_too():
 
 def test_every_placed_row_carries_the_designs_pads():
     """Both rows go through the one emitter, so the inverted-F's ground pin is
-    on the unsimulated footprint exactly as on a scanned one."""
+    on the unsimulated footprint exactly as on a scanned one -- and so is the
+    plane a patch radiates against, which on this bench's bottom copper is one
+    more pad past the design's own."""
     for design in registry.DESIGNS:
         with _bench(design) as bench:
             _values, ctx, geo = bench.page.scan.current_candidate()
             bench.section.on_place()
-            pads = bench.placed.calls[0]["text"].count("(pad ")
-            assert pads == len(design.footprint_pads(geo)), design.key
+            text = bench.placed.calls[0]["text"]
+            plane = 1 if design.needs_ground_plane else 0
+            pads = len(design.footprint_pads(geo)) + plane
+            assert text.count("(pad ") == pads, design.key
+            # Nothing is a zone here: both layers of this placement are faces.
+            assert "(zone " not in text, design.key
             assert ctx["f0_ghz"] == F0
+
+
+def _plane_rect(design, ctx, values):
+    """The plane's rectangle in the footprint's own frame (origin = the feed):
+    ``(centre_x, centre_y, w, h)`` -- the area the scan spliced its plane onto,
+    which is what the placement puts on the ground layer."""
+    x0, y0, x1, y1 = ctx["area"]
+    fx, fy = design.solve(ctx["area"], ctx["edge"], ctx["frac"], values).feed
+    return ((x0 + x1) / 2 - fx, (y0 + y1) / 2 - fy, x1 - x0, y1 - y0)
+
+
+def test_a_placed_patch_carries_the_plane_it_was_scanned_over():
+    """The other half of the antenna reaches the board: the same rectangle the
+    scan spliced, on the layer it was spliced onto.
+
+    On a face it is **a pad** — the same reason the radiator is one, that pad
+    copper carries a net where a graphic or a zone starts out with none — sized
+    to the rectangle and centred on it. It stays out of the net tie all the
+    same: the plane is not shorted to the feed, it is the other side of the
+    substrate, and tying them would silence the one clearance test that
+    matters most here."""
+    design = next(d for d in registry.DESIGNS if d.needs_ground_plane)
+    with _bench(design) as bench:
+        values, ctx, _geo = bench.page.scan.current_candidate()
+        bench.section.on_place()
+        text = bench.placed.calls[0]["text"]
+        cx, cy, w, h = _plane_rect(design, ctx, values)
+        assert (
+            f'(pad "2" smd rect (at {num(cx)} {num(cy)}) '
+            f'(size {num(w)} {num(h)}) (layers "B.Cu")'
+        ) in text
+        assert "(zone " not in text
+        assert "net_tie_pad_groups" not in text
+
+
+def test_a_plane_between_the_faces_is_placed_as_zones_instead():
+    """A plane on an inner layer is the case a pad cannot serve: KiCad hands
+    the view no layers for one there, so it would be in the file, in the plot
+    and on no screen. It goes down as the pre-filled zone the radiator uses on
+    the same layers — an unfilled one is a hatched border and no copper."""
+    design = next(d for d in registry.DESIGNS if d.needs_ground_plane)
+    with _bench(design) as bench:
+        bench.page.ground_layer = "In2_Cu"
+        values, ctx, _geo = bench.page.scan.current_candidate()
+        bench.section.on_place()
+        text = bench.placed.calls[0]["text"]
+        x0, y0, x1, y1 = ctx["area"]
+        fx, fy = design.solve(ctx["area"], ctx["edge"], ctx["frac"], values).feed
+        corners = "(pts {})".format(
+            " ".join(
+                f"(xy {num(x - fx)} {num(y - fy)})"
+                for x, y in ((x0, y0), (x1, y0), (x1, y1), (x0, y1))
+            )
+        )
+        assert '(zone (net 0) (net_name "") (layer "In2.Cu")' in text
+        assert f"(polygon {corners})" in text
+        assert f'(filled_polygon (layer "In2.Cu") {corners})' in text
+        assert '(layers "In2.Cu")' not in text  # no pad of its own down there
+        assert "net_tie_pad_groups" not in text
+
+
+def test_the_feed_layer_pick_is_the_layer_the_copper_is_placed_on():
+    """The antenna goes where it was scanned. The Feed layer reaches the
+    emitter from the same ctx the geometry does, so picking an inner layer
+    places inner-layer copper — as zones, since KiCad draws no pad there — and
+    the status line says the one thing that placement asks of the user, which
+    is to give those zones a net."""
+    for design in registry.DESIGNS:
+        with _bench(design, feed_layer="In1_Cu") as bench:
+            bench.section.on_place()
+            text = bench.placed.calls[0]["text"]
+            assert '(layers "In1.Cu")' in text, design.key
+            assert '(zone (net 0) (net_name "") (layer "In1.Cu")' in text, design.key
+            assert "smd custom" not in text, design.key
+            assert "In1_Cu" in bench.status and "no net" in bench.status, design.key
+
+    # ...and the front placement says nothing of the sort: its copper is the
+    # pad's, so it takes the pad's net and there is nothing to ask for.
+    with _bench(registry.DESIGNS[0]) as bench:
+        bench.section.on_place()
+        assert "no net" not in bench.status
+
+
+def test_the_picked_nets_travel_with_the_zones_they_belong_to():
+    """The Area box's Net pickers are placement inputs: each names the board
+    net for the zones on one layer, and they reach the placement keyed by that
+    layer (design/footprints._assign_nets puts them on the copper). A net is
+    board wiring the simulation never saw, so it is read from the pickers at
+    placement time rather than out of the scanned candidate's context."""
+    patch = registry.by_key("patch")
+    with _bench(patch, feed_layer="In1_Cu") as bench:
+        bench.page.ground_layer = "In2_Cu"  # a plane placed as zones, like the
+        bench.page.area.feed_net = "ANT_FEED"  # antenna on its own inner layer
+        bench.page.area.ground_net = "GND"
+        bench.section.on_place()
+        assert bench.placed.calls[0]["nets"] == {"In1_Cu": "ANT_FEED", "In2_Cu": "GND"}
+        # ...and the status line names them instead of asking for them.
+        assert "on the ANT_FEED net" in bench.status
+        assert "on the GND net" in bench.status
+        assert "no net" not in bench.status
+
+
+def test_copper_placed_without_a_net_says_so():
+    """Nothing is picked by default and nothing is guessed, so the placement
+    owes the user the sentence: which copper went down netless, and which net
+    it is waiting for. Both halves are said — the zones the user could have
+    picked a net for and didn't, and the plane's pad, which the wizard never
+    picks one for at all."""
+    patch = registry.by_key("patch")
+    with _bench(patch, feed_layer="In1_Cu") as bench:  # plane on B_Cu: a pad
+        bench.section.on_place()
+        assert bench.placed.calls[0]["nets"] == {}
+        assert "give it your feed net" in bench.status
+        assert "give that pad your ground net" in bench.status
+
+    # A front-copper antenna with no plane places nothing as a zone, and so has
+    # nothing to say (the layer it is on is not a question).
+    with _bench(registry.DESIGNS[0]) as bench:
+        bench.section.on_place()
+        assert "net" not in bench.status
 
 
 def test_the_library_lands_beside_the_simulation_folder():

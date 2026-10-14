@@ -27,16 +27,14 @@ Pure stdlib -- the dialog turns the ``ValueError`` raised here into the message
 it shows (gui.savedpick).
 """
 
+from ..numbers import finite
 from .store import NAME, UserStore
 
 
 def _number(value):
     """A stored field as a float, or ``None`` when it is absent or not a number
     -- a hand-edited file can hold anything."""
-    try:
-        return float(value)
-    except (TypeError, ValueError):
-        return None
+    return finite(value)
 
 
 class SavedCatalog:
@@ -85,6 +83,13 @@ class SavedCatalog:
     def saved_names(self):
         return [entry.name for entry in self.saved()]
 
+    def is_custom(self, name):
+        """Whether ``name`` is the Custom sentinel. ``Custom...`` counts: the
+        picker's label carries a real ellipsis, and a form is typed by hand on
+        a keyboard that has no key for one -- so three dots mean the pick they
+        obviously mean rather than "no longer a saved material"."""
+        return (name or "").replace("...", "…") == self.CUSTOM
+
     def get(self, name):
         """The picked entry -- built-in or saved -- or ``None`` for the Custom
         sentinel and for a label neither half knows (both meaning: the
@@ -114,7 +119,7 @@ class SavedCatalog:
         its widgets (materials.ui) and ``formparams`` from a saved form, so a
         run started either way means the same by the same word.
         """
-        if name != self.CUSTOM:
+        if not self.is_custom(name):
             entry = self.get(name)
             if entry is None and name not in self.builtin_names():
                 raise ValueError(
@@ -142,7 +147,7 @@ class SavedCatalog:
         name = (name or "").strip()
         if not name:
             raise ValueError(f"Give the {self.NOUN} a name.")
-        if name == self.CUSTOM or name in self.builtin_names():
+        if self.is_custom(name) or name in self.builtin_names():
             raise ValueError(f"'{name}' is a built-in {self.NOUN} — pick another name.")
         return name
 

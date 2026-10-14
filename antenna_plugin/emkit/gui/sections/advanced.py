@@ -9,36 +9,60 @@ this module builds one method per box and decides their order):
     Materials            the per-layer metal/substrate/mask pickers, the metal
                          model, and the tick that says whether the mask is
                          simulated at all
-    Optimizations        the toggles the Speed/accuracy slider drives
-    Cell size            the base cell's range -- where a run starts and how
-                         coarse it may end up (the emkit.cellsize
-                         package builds this one, caption and all)
-    Mesh                 the rest of the lattice: substrate cell, grading, air
-                         margin, PML, the memory ceiling and what an
-                         over-budget lattice does, nudge
+    Optimizations        the toggles the Speed / optimization slider drives
+    Mesh                 the expert half of the lattice: the Auto rule's
+                         copper divisor, the cell's ceiling, substrate cell,
+                         grading, PML, the memory ceiling and what an
+                         over-budget lattice does, nudge. The base cell
+                         itself is the Cell size slider under Speed / optimization,
+                         whose box is registered here as ``adv.cell_mm``
+    Air around the board the air margin, and the faces that override it
+                         (the emkit.airfaces package builds the face grid)
     Feature refinement   what refine_xy subdivides, and how far
     Frequencies and run  the excited band, the steps, the threads, and whether
-                         the data is written as bare JSON as well
+                         the data is written as bare JSON and the S-parameters
+                         as Touchstone as well
+    Excitation           what drives the port(s) -- a pulse or a continuous
+                         wave -- built by the page's own excitation group; a
+                         designer's pane has none (_excitation_box)
+    Animation            what the page's wave animation records, where, and
+                         the memory it may take -- built by the page's
+                         Animation section; a page without one has no box
+                         (_animation_box)
     Feed port            the port impedance and the centerline snap
+    (the designer's)     whatever the page's own designer puts here, built by
+                         the section that owns it -- there is no box on a page
+                         without one (_design_box)
     Ground               the ground check, the auto ground/source radius and
                          the raster they read the copper on
     Markers              the User layer the plugin's markers live on
 
 The numeric fields are blank = the config.py default, shown greyed as a
-placeholder.
+placeholder. A knob this flow's *own* form already states is not drawn here at
+all (options.adv_groups / runjob.form_owns): two boxes writing one config key
+is one of them silently winning, and a saved form holding both says nothing
+about which.
 
 Every widget in the pane is exactly one runner knob, so each carries the config
 key it writes, in brackets: inside the box for a typed field, on the placeholder
 that already says what a blank one resolves to (``0 = auto [cell_mm]``,
 theme.hint_with_key);
 after the label for a tick (theme.with_key); under the label for a picker, which
-has no placeholder, and for the Cell size pair, which is stacked under labels of
-its own and so says its keys there instead of in the boxes (theme.key_label).
+has no placeholder (theme.key_label).
 The solver's warnings, its log and the run's ``config.yaml`` all name a knob by
 that key and never by the label, so this is what ties a message about one to the
-widget that set it. The one exception is the Materials box's solder-mask tick,
-which writes no key at all: it decides whether the mask entries are in the
-emitted stackup, and there is no line in ``pcb.yaml`` for it to name.
+widget that set it. Two things in here write no key at all and so print none:
+the Materials box's solder-mask tick, which decides whether the mask entries
+are in the emitted stackup, and a designer's own box (_design_box), whose knobs
+move the geometry the plugin hands the runner rather than a line of the config
+it hands it with. Both are owned elsewhere -- neither is in ``self.adv``, and
+neither reaches ``contribute``.
+
+What a knob *does* is not written here: its tooltip is its row in the settings
+reference (emkit.settingsdoc -- the help page the About page opens), which is
+also the comment above its line in the run's ``config.yaml``. add_field,
+add_picker and theme.with_key put it on for every knob built through them; the
+two built by hand (the mask tick, Auto: cells across driven copper) ask for it.
 
 A pane's *closed lists* -- the metal model and the ground
 check -- carry that further: what a pick saves is the value the config takes
@@ -47,7 +71,7 @@ so the saved form, the run parameters and pcb.yaml all say
 ``copper_model: sibc``.
 
 Two collaborators reach in here:
-  * the Speed/accuracy slider (SpeedSection) drives the six optimization
+  * the Speed / optimization slider (SpeedSection) drives the five optimization
     toggles, so this section is the *optimizations provider* it talks to:
     ``apply_preset`` sets the toggles from a preset and ``preset_index``
     reports which preset they currently match (None for a hand-made "Custom");
@@ -57,13 +81,14 @@ Two collaborators reach in here:
 
 import wx
 
-from ... import formparams
-from ...cellsize.ui import CellSizeBox
+from ... import airfaces, formparams, settingsdoc
+from ...airfaces.ui import AirFacesBox
+from ...cellsize import knobs as cellsize
 from ...choices import COPPER_MODEL, GROUND_CHECK, SHARED
-from ...options import ADV_GROUPS
+from ...options import adv_groups, adv_key
 from .. import theme
 from ..board import make_material_selector
-from ..widgets import FIELD_W, bool_str, live_text, parse_bool, set_tip
+from ..widgets import FIELD_W, bool_str, parse_bool, set_tip
 from .base import Section
 
 # px trimmed off the page width for prose *inside* the pane: the form's own
@@ -72,10 +97,43 @@ from .base import Section
 _PANE_MARGIN = theme.TEXT_MARGIN + theme.GAP
 
 
-def _field_grid():
+def field_grid():
     """An empty label/field column for one Advanced box: two columns, the
-    pane's own spacing. Every group builds the same one."""
+    pane's own spacing. Every group builds the same one -- including a box
+    another section builds into the pane (``_design_box``, ``_animation_box``)."""
     return wx.FlexGridSizer(2, theme.ROW, theme.PAD)
+
+
+def add_field(pane, grid, key, label, hint):
+    """One numeric field on ``grid``: its label, then a text control whose
+    placeholder says what a blank one resolves to and the config key it
+    writes (theme.hint_with_key), and whose tooltip is the knob's entry in the
+    settings reference -- with the key again, since a typed value hides the
+    placeholder (theme.tip_with_key). Returns the control."""
+    grid.Add(wx.StaticText(pane, label=label), 0, wx.ALIGN_CENTER_VERTICAL)
+    ctrl = wx.TextCtrl(pane, size=(FIELD_W, -1))
+    ctrl.SetHint(theme.hint_with_key(hint, key))
+    set_tip(ctrl, theme.tip_with_key(key))
+    grid.Add(ctrl, 0)
+    return ctrl
+
+
+def add_picker(pane, grid, picker, key=None):
+    """One closed list (emkit.choices.Choices) on ``grid``: its label over the
+    config key it writes -- a picker has no placeholder to carry one; ``key``
+    where that is not the pick's own -- then the values, each captioned with
+    what it does, on the list's default, and the pick's entry in the settings
+    reference on its tooltip. Returns the control."""
+    grid.Add(
+        theme.key_label(pane, picker.label, key or picker.key),
+        0,
+        wx.ALIGN_CENTER_VERTICAL,
+    )
+    ctrl = wx.Choice(pane, size=(FIELD_W, -1), choices=picker.labels())
+    ctrl.SetSelection(picker.index(picker.default))
+    set_tip(ctrl, settingsdoc.tip(picker.key))
+    grid.Add(ctrl, 0)
+    return ctrl
 
 
 class AdvancedSection(Section):
@@ -83,7 +141,7 @@ class AdvancedSection(Section):
     # What is inside, on the pane's tooltip rather than in its label: the label
     # is a line of the form even while the pane is shut, and the list of groups
     # is the answer to "should I open this?", not something to read every time.
-    _TIP = "Materials · mesh · run · ports · ground · markers"
+    _TIP = "Materials · mesh · air · run · excitation · ports · ground · markers"
 
     def __init__(self, page, body, step=None):
         super().__init__(page, step)
@@ -100,6 +158,11 @@ class AdvancedSection(Section):
         pane = self.adv_pane.GetPane()
         ps = wx.BoxSizer(wx.VERTICAL)
 
+        # The pane as this flow draws it: every group, less the fields its own
+        # form already owns (options.adv_groups -- a knob asked for twice is
+        # two boxes writing one config key). Read once here, so the boxes, the
+        # snapshot and what contribute sends cannot disagree about it.
+        self.groups = adv_groups()
         # The numeric fields of every group, by config key; each box builder
         # fills in its own through _add_fields.
         self.adv = {}
@@ -114,11 +177,14 @@ class AdvancedSection(Section):
         for build_box in (
             self._materials_box,
             self._optimizations_box,
-            self._cell_box,
             self._mesh_box,
+            self._air_box,
             self._refinement_box,
             self._run_box,
+            self._excitation_box,
+            self._animation_box,
             self._feed_box,
+            self._design_box,
             self._ground_box,
             self._markers_box,
         ):
@@ -130,8 +196,9 @@ class AdvancedSection(Section):
             pane,
             "Blank = default (shown greyed in the box). The name in [brackets] "
             "beside it is the config key that knob writes -- what the solver's "
-            "messages and the run's config.yaml call it; it is on the field's "
-            "tooltip too, once a value hides the placeholder. Stackup "
+            "messages and the run's config.yaml call it. Rest the pointer on a "
+            "knob for what it does: its entry in the Settings reference, which "
+            "the run's config.yaml repeats above its line. Stackup "
             "thickness and copper count are read from the board.",
             margin=_PANE_MARGIN,
             mute=True,
@@ -150,7 +217,7 @@ class AdvancedSection(Section):
         What goes in it -- a label/field column (``_field_grid`` +
         ``_add_fields``), the group's own pickers, its checkboxes -- and in what
         order is the caller's, so each group reads the way it should."""
-        return theme.group_box(pane, ADV_GROUPS[key].title)
+        return theme.group_box(pane, self.groups[key].title)
 
     def _add_fields(self, pane, grid, key):
         """Add group ``key``'s numeric fields to ``grid`` as label + text
@@ -161,13 +228,8 @@ class AdvancedSection(Section):
         The hint carries the key as well as the default (theme.hint_with_key):
         ``0 = auto [cell_mm]``. A placeholder goes away the moment a value is
         typed, so the key also rides the field's tooltip, which does not."""
-        for field_key, label, hint in ADV_GROUPS[key].fields:
-            grid.Add(wx.StaticText(pane, label=label), 0, wx.ALIGN_CENTER_VERTICAL)
-            ctrl = wx.TextCtrl(pane, size=(FIELD_W, -1))
-            ctrl.SetHint(theme.hint_with_key(hint, field_key))
-            set_tip(ctrl, f"Writes {field_key} in the run's config")
-            self.adv[field_key] = ctrl
-            grid.Add(ctrl, 0)
+        for field_key, label, hint in self.groups[key].fields:
+            self.adv[field_key] = add_field(pane, grid, field_key, label, hint)
 
     def _picker(self, pane, grid, picker):
         """Add one closed list (emkit.choices.Choices) to ``grid``: its label
@@ -177,15 +239,8 @@ class AdvancedSection(Section):
         Registered in ``self.picks`` under that key, the way a typed field is
         registered in ``self.adv``, so nothing below this line spells a value:
         the pane draws the list, and the table says what is in it."""
-        grid.Add(
-            theme.key_label(pane, picker.label, picker.key),
-            0,
-            wx.ALIGN_CENTER_VERTICAL,
-        )
-        ctrl = wx.Choice(pane, size=(FIELD_W, -1), choices=picker.labels())
-        ctrl.SetSelection(picker.index(picker.default))
+        ctrl = add_picker(pane, grid, picker)
         self.picks[picker.key] = ctrl
-        grid.Add(ctrl, 0)
         return ctrl
 
     def _materials_box(self, pane):
@@ -204,9 +259,9 @@ class AdvancedSection(Section):
         box = (
             self.materials.sizer()
             if self.materials is not None
-            else theme.group_box(pane, ADV_GROUPS["materials"].title)
+            else theme.group_box(pane, self.groups["materials"].title)
         )
-        grid = _field_grid()
+        grid = field_grid()
         self._picker(pane, grid, COPPER_MODEL)
         box.Add(grid, 0, wx.BOTTOM, theme.HAIR)
         # The coating: off unless it is asked for, because it is the dearest
@@ -225,6 +280,7 @@ class AdvancedSection(Section):
             "(meshed at its own thickness — a much longer run)",
         )
         self.include_mask.Bind(wx.EVT_CHECKBOX, self._recheck)
+        set_tip(self.include_mask, settingsdoc.tip("include_mask"))
         # The one widget on this pane with no config key beside it: including
         # the coating is not a knob of the emitted pcb.yaml but a decision about
         # what the stackup holds -- it writes the mask entries into the file, or
@@ -251,8 +307,8 @@ class AdvancedSection(Section):
             banner.refresh()
 
     def _optimizations_box(self, pane):
-        """Optimizations: the five toggles and the cells-across-driven-copper
-        divisor the Speed/accuracy slider drives. Editing any of them by hand
+        """Optimizations: the five toggles the Speed / optimization slider drives.
+        Editing any of them by hand
         snaps the slider to "Custom" (speed.on_override), which is what binding
         every widget here to it is for."""
         box = self._group_box(pane, "optimizations")
@@ -288,47 +344,40 @@ class AdvancedSection(Section):
         ):
             cb.Bind(wx.EVT_CHECKBOX, override)
             box.Add(theme.with_key(pane, cb, key), 0, wx.BOTTOM, theme.HAIR)
-        copper_row = wx.BoxSizer(wx.HORIZONTAL)
-        copper_row.Add(
-            theme.key_label(pane, "Cells across driven copper", "copper_cells"),
-            0,
-            wx.ALIGN_CENTER_VERTICAL | wx.RIGHT,
-            6,
-        )
-        self.copper_cells = live_text(pane, override, 40)
-        copper_row.Add(self.copper_cells, 0, wx.ALIGN_CENTER_VERTICAL)
-        box.Add(copper_row, 0, wx.BOTTOM, theme.HAIR)
         return box
 
-    def _cell_box(self, pane):
-        """Cell size: where the base cell starts and how coarse it may end up.
-
-        Built by the self-contained ``cellsize`` package, which owns the pair --
-        its two fields, the rules that make them a range at all and the live
-        sentence they add up to. This section supplies only what the box cannot
-        know (the pane's prose width, its relayout, and the re-mesh tick that
-        decides what an over-budget lattice does) and registers the two controls
-        in ``self.adv``, after which they are ordinary Advanced fields:
-        snapshotted, restored and read back by key with all the others."""
-        self.cell = CellSizeBox(
-            pane,
-            wrap=lambda text, mute=False: self.wrap_label(
-                pane, text, margin=_PANE_MARGIN, mute=mute
-            ),
-            relayout=self._relayout,
-            fit_cell=lambda: self.mesh_fit_cell.GetValue(),
-        )
-        self.adv.update(self.cell.fields)
-        return self.cell.sizer
-
     def _mesh_box(self, pane):
-        """Mesh: the lattice itself -- its cell sizes, the air margin and PML
-        around the board, the memory it may cost and what happens when it costs
-        too much, and the post-mesh nudge."""
+        """Mesh: the lattice itself -- its cell sizes, the PML around it, the
+        memory it may cost and what happens when it costs too much, and the
+        post-mesh nudge."""
         box = self._group_box(pane, "mesh")
-        grid = _field_grid()
+        grid = field_grid()
+        # The automatic cell rule's copper term: the driven copper's width over
+        # this. It shapes only what Auto resolves to (the Cell size slider's
+        # tick), so it is a mesh setting and not a speed toggle -- editing it
+        # leaves the Speed / optimization slider where it is. Not an ``adv.`` field:
+        # it is saved and read as ``copper_cells``, as it always has been.
+        grid.Add(
+            theme.key_label(pane, "Auto: cells across driven copper", "copper_cells"),
+            0,
+            wx.ALIGN_CENTER_VERTICAL,
+        )
+        self.copper_cells = wx.TextCtrl(
+            pane,
+            size=(FIELD_W, -1),
+            value=str(formparams.CONFIG_DEFAULTS["copper_cells"]),
+        )
+        set_tip(self.copper_cells, settingsdoc.tip("copper_cells"))
+        grid.Add(self.copper_cells, 0)
         self._add_fields(pane, grid, "mesh")
         box.Add(grid, 0, wx.BOTTOM, theme.HAIR)
+        # The base cell is the Cell size slider's box (under Speed / optimization):
+        # registered here, it is saved, restored and read into the run like
+        # every other Advanced field. The ceiling above changes which of the
+        # slider's stops are a range at all, so it re-captions the slider.
+        cells = self.page.cell_size
+        self.adv[cellsize.CELL] = cells.field
+        self.adv[cellsize.CELL_MAX].Bind(wx.EVT_TEXT, cells.refresh)
         # What a lattice over the memory budget above does (on by default, the
         # runner's own default): the whole preparation runs again with the cell
         # forced to the finest one that fits -- everything derived from it, the
@@ -341,17 +390,13 @@ class AdvancedSection(Section):
         # asked for or nothing (a reference run, a sweep whose points must be
         # comparable to each other). Deliberately NOT an optimization toggle:
         # a run inside its budget never reaches this, so there is nothing here
-        # for the Speed/accuracy slider to drive.
+        # for the Speed / optimization slider to drive.
         self.mesh_fit_cell = wx.CheckBox(
             pane,
             label="Re-mesh at the finest cell that fits the memory budget "
             "(instead of stopping)",
         )
         self.mesh_fit_cell.SetValue(True)
-        # It also decides what the Cell size box above means -- with an explicit
-        # cell and this off there is nothing left for a ceiling to bound -- so
-        # the tick re-captions that box as well.
-        self.mesh_fit_cell.Bind(wx.EVT_CHECKBOX, self.cell.refresh)
         box.Add(
             theme.with_key(pane, self.mesh_fit_cell, "mesh_fit_cell"),
             0,
@@ -364,7 +409,7 @@ class AdvancedSection(Section):
         # its drawn size, rather than at whatever the cell centres sampled.
         # Deliberately NOT an optimization toggle: it creates and deletes no
         # node, so the mesh it builds is the same size either way and there is
-        # nothing for the Speed/accuracy slider to drive. A move may still cost
+        # nothing for the Speed / optimization slider to drive. A move may still cost
         # up to 5% of the time step, hence "same cell count" and not "same run
         # time" on the label; the driven cell moves with the rest, so the feed
         # gap the run reports is the one that got built. Off reproduces the
@@ -383,6 +428,20 @@ class AdvancedSection(Section):
         )
         return box
 
+    def _air_box(self, pane):
+        """Air around the board: the margin every face takes, then the six
+        faces that override it -- a grid the ``airfaces`` package builds, whose
+        controls are registered here as ordinary Advanced fields."""
+        box = self._group_box(pane, "air")
+        grid = field_grid()
+        key, label, hint = airfaces.MARGIN_FIELD
+        self.adv[key] = add_field(pane, grid, key, label, hint)
+        box.Add(grid, 0, wx.BOTTOM, theme.HAIR)
+        self.air = AirFacesBox(pane)
+        self.adv.update(self.air.fields)
+        box.Add(self.air.sizer, 0, wx.BOTTOM, theme.HAIR)
+        return box
+
     def _refinement_box(self, pane):
         """Feature refinement: which features are subdivided and how finely.
         The master switch is the Optimizations box's "Skip in-plane feature
@@ -391,13 +450,13 @@ class AdvancedSection(Section):
         emits them only when it is on -- the size floors are written either
         way."""
         box = self._group_box(pane, "refinement")
-        grid = _field_grid()
+        grid = field_grid()
         self._add_fields(pane, grid, "refinement")
         box.Add(grid, 0, wx.BOTTOM, theme.HAIR)
         # Graded feature refinement: grades the coarser
         # adaptive bands to width/(N-1) and width/(N-2) instead of pinning
         # them, so far low-current copper doesn't throttle the Courant step.
-        # Independent of the Speed/accuracy slider (like Auto ground/source);
+        # Independent of the Speed / optimization slider (like Auto ground/source);
         # only takes effect with feature refinement and the adaptive mesh both
         # on -- see config.write_yaml.
         self.refine_adaptive = wx.CheckBox(
@@ -419,7 +478,7 @@ class AdvancedSection(Section):
         fixed-step and thread overrides beside it), and what the run leaves
         behind."""
         box = self._group_box(pane, "run")
-        grid = _field_grid()
+        grid = field_grid()
         self._add_fields(pane, grid, "run")
         box.Add(grid, 0, wx.BOTTOM, theme.HAIR)
         # The only output knob there is: both dumps are written by every run,
@@ -441,6 +500,20 @@ class AdvancedSection(Section):
             wx.BOTTOM,
             theme.HAIR,
         )
+        # The S-parameters as Touchstone (.s1p / .sNp), for a circuit simulator
+        # or a matching tool. On by default, and like the JSON tick nothing
+        # about the run changes but the files it leaves. A run the format
+        # cannot carry -- an ideal source, a port that only receives -- writes
+        # none and its log says why (config.touchstone_problem).
+        self.output_snp = wx.CheckBox(
+            pane, label="Also write the S-parameters as Touchstone (.sNp)"
+        )
+        box.Add(
+            theme.with_key(pane, self.output_snp, "output_snp"),
+            0,
+            wx.BOTTOM,
+            theme.HAIR,
+        )
         return box
 
     def _feed_box(self, pane):
@@ -449,7 +522,7 @@ class AdvancedSection(Section):
         (there is no coordinate field here) and its gap is the runner's to
         sever."""
         box = self._group_box(pane, "feed")
-        grid = _field_grid()
+        grid = field_grid()
         self._add_fields(pane, grid, "feed")
         box.Add(grid, 0, wx.BOTTOM, theme.HAIR)
         # Centerline snap: the runner puts the feed point on the
@@ -459,7 +532,7 @@ class AdvancedSection(Section):
         # independent of how precisely that marker landed. Off places the
         # driven edge by hand (an asymmetric launch, a port on one edge of a
         # wide section); it moves the port and nothing else. Like Auto
-        # ground/source, independent of the Speed/accuracy slider.
+        # ground/source, independent of the Speed / optimization slider.
         self.feed_snap_to_center = wx.CheckBox(
             pane, label="Snap the feed to the centerline of the copper it drives"
         )
@@ -470,7 +543,65 @@ class AdvancedSection(Section):
             wx.BOTTOM,
             theme.HAIR,
         )
+        # Auto board rotation (on): a marker aimed off a grid axis turns the
+        # whole board in the simulation, so the copper it drives is meshed as
+        # the straight line it is drawn as rather than as a staircase. Nothing
+        # moves on the board itself. Where several ports are driven it applies
+        # only if they share one axis -- pointing the same way or straight at
+        # each other; ports on two axes are simulated as drawn whatever this
+        # says, because no one turn can land them all on the grid
+        # (markergeom.common_align_rotation_deg). Off is that same as-drawn
+        # run for every board: an A/B against the staircase, or a result that
+        # has to stay comparable to an older one.
+        self.auto_rotate = wx.CheckBox(
+            pane, label="Rotate the board so the driven copper runs along a grid axis"
+        )
+        self.auto_rotate.SetValue(True)
+        box.Add(
+            theme.with_key(pane, self.auto_rotate, "auto_rotate"),
+            0,
+            wx.BOTTOM,
+            theme.HAIR,
+        )
         return box
+
+    def _design_box(self, pane):
+        """Whatever the page's own designer puts in this pane, or nothing.
+
+        The one box here that is *not* a runner knob, and the seam is the same
+        one the Markers box below uses: the section that owns the widget builds
+        it (it is the section that reads it back, saves it and redraws from
+        it), and this pane only supplies the place. So nothing here spells what
+        is in the box, and a page with no designer -- or a designer with
+        nothing advanced about it -- simply has no box.
+
+        It sits by Feed port and Ground because that is what a designer's own
+        advanced knob has been so far: where its ports are driven, which is the
+        question those two boxes ask about a board somebody drew."""
+        return self._owned_box(pane, "design_section")
+
+    def _owned_box(self, pane, attr):
+        """The box the page's ``attr`` section builds into this pane
+        (``build_advanced``), or None on a page without one."""
+        section = getattr(self.page, attr, None)
+        build = getattr(section, "build_advanced", None)
+        return None if build is None else build(pane)
+
+    def _excitation_box(self, pane):
+        """What drives the run's port(s), or nothing -- the ``_design_box``
+        seam again, owned by the page's excitation group. Only a run page has
+        one: a designer's scan scores a band, which only the pulse measures."""
+        return self._owned_box(pane, "excitation")
+
+    def _animation_box(self, pane):
+        """What the page's wave animation records, or nothing.
+
+        The same seam as ``_design_box``: the Animation section on the page
+        owns these widgets -- it saves them, restores them and turns them into
+        run parameters beside its own tick -- and this pane only supplies the
+        place, by the outputs of a run. Only a run page has one; a designer's
+        scan records no animation, so its pane has no such box."""
+        return self._owned_box(pane, "animation")
 
     def _ground_box(self, pane):
         """Ground: whether the port's source side is checked for a DC path to
@@ -480,7 +611,7 @@ class AdvancedSection(Section):
         knob, on the section that starts it (sections.passknobs.AutoGroundRow)
         -- the bound belongs with the numbers, the switch with the button."""
         box = self._group_box(pane, "ground")
-        grid = _field_grid()
+        grid = field_grid()
         self._picker(pane, grid, GROUND_CHECK)
         self._add_fields(pane, grid, "ground")
         box.Add(grid, 0, wx.BOTTOM, theme.HAIR)
@@ -499,7 +630,7 @@ class AdvancedSection(Section):
         if marker is None:
             return None
         box = self._group_box(pane, "markers")
-        grid = _field_grid()
+        grid = field_grid()
         marker.build_layer_picker(pane, grid)
         box.Add(grid, 0, wx.BOTTOM, theme.HAIR)
         return box
@@ -509,6 +640,7 @@ class AdvancedSection(Section):
     _TOGGLES = (
         "include_mask",
         "output_json",
+        "output_snp",
         "coarse_air",
         "no_refine_xy",
         "mur",
@@ -516,6 +648,7 @@ class AdvancedSection(Section):
         "adaptive",
         "refine_adaptive",
         "feed_snap_to_center",
+        "auto_rotate",
         "mesh_fit_cell",
         "mesh_nudge",
     )
@@ -554,7 +687,7 @@ class AdvancedSection(Section):
         data["copper_cells"] = self.copper_cells.GetValue()
         data.update(self.picked())
         for key, ctrl in self.adv.items():
-            data["adv." + key] = ctrl.GetValue()
+            data[adv_key(key)] = ctrl.GetValue()
         if self.materials is not None:
             for key, val in self.materials.state().items():
                 data["materials." + key] = val
@@ -576,12 +709,9 @@ class AdvancedSection(Section):
                 # sits next to where it used to be.
                 self.picks[picker.key].SetSelection(picker.index(saved))
         for key, ctrl in self.adv.items():
-            val = data.get("adv." + key)
+            val = data.get(adv_key(key))
             if val is not None:
                 ctrl.ChangeValue(val)
-        # ChangeValue fires no EVT_TEXT, so the Cell size caption would still
-        # read the fields as they were before the restore.
-        self.cell.refresh()
         if self.materials is not None:
             self.materials.restore(
                 {
@@ -593,24 +723,21 @@ class AdvancedSection(Section):
 
     # --- optimizations provider (for SpeedSection) ----------------------------
     def apply_preset(self, preset):
-        """Set the six optimization toggles from ``preset`` (a SpeedPreset)."""
+        """Set the five optimization toggles from ``preset`` (a SpeedPreset)."""
         self.coarse_air.SetValue(preset.coarse_air)  # SetValue: no EVT_CHECKBOX
         self.no_refine_xy.SetValue(not preset.refine_xy)
         self.mur.SetValue(preset.boundary == "mur")
         self.conformal.SetValue(preset.conformal)
         self.adaptive.SetValue(preset.adaptive)
-        self.copper_cells.ChangeValue(str(preset.copper_cells))  # no EVT_TEXT
 
     def preset_index(self):
-        """The preset index matching the current toggles, or None (custom --
-        also the outcome for an unparseable Cells-across-driven-copper value,
-        since no preset can match it)."""
+        """The preset index matching the current toggles, or None (custom)."""
         return formparams.preset_index(self.snapshot())
 
     # --- run parameters -------------------------------------------------------
     def contribute(self, params):
         """Fill in every Advanced-owned run parameter: the copper model, the
-        six speed/quality toggles, the per-layer materials and the numeric
+        five speed/quality toggles, the per-layer materials and the numeric
         fields the user filled in (blank fields fall through to
         config.DEFAULTS). Parsed strictly, naming the field -- never silently
         substituted.

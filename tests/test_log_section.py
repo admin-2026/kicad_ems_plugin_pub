@@ -29,6 +29,7 @@ import wx_stub  # noqa: E402  (installs the empty wx / pcbnew)
 from bare_package import load, run_module_tests  # noqa: E402
 
 log_section = load("emkit.gui.sections.log")
+diagnostics = load("emkit.sim.diagnostics")
 wx = wx_stub.wx
 
 WARNING = "WARNING [GND-004]: port 1: the feed direction points toward +x"
@@ -135,6 +136,26 @@ def test_a_new_run_starts_with_a_clean_slate():
     section.ctrl.Clear()
     assert section.standing == ""
     assert section.ctrl._shown == [] and section.ctrl._found == []
+
+
+def test_a_new_run_is_read_by_the_policy_it_starts_with():
+    """Whoever starts a run says how its log is read, in the same call that
+    empties it -- so a run page cannot leave its log read as written while the
+    command line reads the same run as the part it is -- and the next run that
+    says nothing is read as written again."""
+    section, _page = _section()
+    policy = diagnostics.LogPolicy(expected={"GND-004": "the feed"})
+    section.ctrl.Clear(policy)
+    for text in (STEP, WARNING):
+        section.log(text)
+    assert [text for text, _loud in section.ctrl._shown] == [
+        STEP,
+        "Note [GND-004]: port 1: the feed direction points toward +x"
+        " -- expected here: the feed",
+    ]
+    assert section.ctrl._found == []  # a note is not a warning of the run's
+    section.ctrl.Clear()
+    assert section.ctrl.policy is diagnostics.AS_WRITTEN
 
 
 def test_many_diagnostics_are_counted_rather_than_listed():

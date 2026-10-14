@@ -46,6 +46,10 @@ class Box:
     def GetHeight(self):
         return self._v[3]
 
+    def GetCenter(self):
+        x, y, w, h = self._v
+        return Pt(x + w // 2, y + h // 2)
+
 
 class Shape:
     """A stand-in for a board PCB_SHAPE (and for a footprint's own graphic,
@@ -54,6 +58,7 @@ class Shape:
     written (a repin must not touch the rectangle the user dragged)."""
 
     _next_uuid = 0
+    group = None  # the Group holding it, as KiCad's GetParentGroup answers
 
     def __init__(self, parent=None):
         self.parent = parent
@@ -72,6 +77,9 @@ class Shape:
 
     def GetShape(self):
         return self.shape
+
+    def GetParentGroup(self):
+        return self.group
 
     # -- the polygon form, which a turned marker's outline takes
     def SetPolyPoints(self, points):
@@ -110,6 +118,18 @@ class Shape:
     def SetFilled(self, filled):
         self.filled = filled
 
+    # -- the net a copper shape joins (a filled copper PCB_SHAPE is a connected
+    # item since KiCad 7, which is how a sketch is drawn on the net it is being
+    # sketched onto -- kicad/nets.py)
+    def IsOnLayer(self, layer):
+        return self.layer == layer
+
+    def SetNet(self, net):
+        self.net = net
+
+    def SetNetCode(self, code):
+        self.net = None if not code else code
+
     # -- what a drag in the editor does to a placed shape
     def drag_to(self, seg_mm):
         (x0, y0), (x1, y1) = seg_mm
@@ -124,10 +144,47 @@ class Shape:
 
 
 class Text:
-    """A footprint's reference/value field: only ever hidden."""
+    """A footprint's reference/value field: hidden, or carrying a marker's port
+    number (feed_marker._write_label writes the number into the reference, so
+    that is where marker_port reads it back from)."""
+
+    def __init__(self, text=""):
+        self.text = text
+        self.visible = False
+        self.layer = None
+        self.pos = Pt()
 
     def SetVisible(self, visible):
         self.visible = visible
+
+    def SetText(self, text):
+        self.text = text
+
+    def GetText(self):
+        return self.text
+
+    def SetLayer(self, layer):
+        self.layer = layer
+
+    def GetLayer(self):
+        return self.layer
+
+    def SetPosition(self, pt):
+        self.pos = pt
+
+    def GetPosition(self):
+        return self.pos
+
+    # Sizes are written and never read back: the plugin sets each dimension on
+    # its own, since KiCad's text-size vector is a different type per version.
+    def SetTextWidth(self, width):
+        self.width = width
+
+    def SetTextHeight(self, height):
+        self.height = height
+
+    def SetTextThickness(self, thickness):
+        self.thickness = thickness
 
 
 class LibId:
@@ -144,6 +201,7 @@ class Footprint:
     whole reason the area marker's feed arrow is one."""
 
     _next_uuid = 0
+    group = None  # the Group holding it (a marker's arrow is a group member)
 
     def __init__(self, board=None):
         self.board = board
@@ -155,6 +213,8 @@ class Footprint:
         self.fpid = LibId("")
         self.removed = []
         self.thisown = True
+        self.reference = Text()
+        self.value = Text()
 
     # -- what _build_footprint writes
     def SetFPID(self, fpid):
@@ -163,17 +223,29 @@ class Footprint:
     def GetFPID(self):
         return self.fpid
 
+    def GetParentGroup(self):
+        return self.group
+
     def SetReference(self, text):
-        self.reference = text
+        self.reference.SetText(text)
+
+    def GetReference(self):
+        # A numbered marker's port *is* its reference field, written straight
+        # onto the Text by _write_label rather than through SetReference --
+        # so the two spellings have to be one field, not two (marker_port).
+        return self.reference.GetText()
 
     def SetValue(self, text):
-        self.value = text
+        self.value.SetText(text)
+
+    def GetValue(self):
+        return self.value.GetText()
 
     def Reference(self):
-        return Text()
+        return self.reference
 
     def Value(self):
-        return Text()
+        return self.value
 
     def SetAttributes(self, attrs):
         self.attributes = attrs
@@ -198,6 +270,16 @@ class Footprint:
 
     def GetPosition(self):
         return self.pos
+
+    def GetBoundingBox(self):
+        """The box round every shape's points (a polygon's vertices, a
+        segment's ends), or the position alone for a footprint with none."""
+        pts = [self.pos]
+        for item in self.items:
+            pts += list(getattr(item, "points", None) or [item.start, item.end])
+        xs, ys = [p.x for p in pts], [p.y for p in pts]
+        x0, y0 = min(xs), min(ys)
+        return Box(x0 / 1e6, y0 / 1e6, (max(xs) - x0) / 1e6, (max(ys) - y0) / 1e6)
 
     def SetOrientationDegrees(self, degrees):
         self.orientation = float(degrees)
@@ -245,7 +327,23 @@ class Group:
         return self.name
 
     def AddItem(self, item):
-        self.items.append(item)
+        """As KiCad's ``EDA_GROUP::AddItem`` (KiCad 7 on): an item is in one
+        group at most, so adding it here takes it out of the one it was in,
+        and adding it twice holds it once."""
+        held = getattr(item, "group", None)
+        if held is not None and held is not self:
+            held.RemoveItem(item)
+        if item not in self.items:
+            self.items.append(item)
+        item.group = self
+
+    def RemoveItem(self, item):
+        """As KiCad's: a group drops the member, and the member stops naming
+        it. What a plugin owes a group before it takes an item off the board
+        (boardshapes.release) -- a group pointing at an item the board no
+        longer has is the dangling member that crashes the editor."""
+        self.items.remove(item)
+        item.group = None
 
     def GetItems(self):
         # Unordered, as PCB_GROUP::GetItems is: the plugin must not depend on
@@ -273,6 +371,11 @@ class Board:
 
     def GetBoardEdgesBoundingBox(self):
         return self.outline
+
+    def GetFileName(self):
+        """Unsaved, unless a test names a file: where a pass folder is looked
+        for (``simulate.project_dir``)."""
+        return getattr(self, "filename", "")
 
     def GetBoundingBox(self):
         return self.outline

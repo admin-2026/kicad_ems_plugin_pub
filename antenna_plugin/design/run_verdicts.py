@@ -11,16 +11,10 @@ never be scored by different rules.
 The verdicts cannot come from the solver: the binary is handed a board and a
 frequency, never a purpose, so nothing in its dump knows what "good" would have
 been. They are written *beside* the dump instead, in the sidecar the report
-page probes for (``run_verdicts.js``, see ``viewer/js/dump.js``):
+page probes for -- which is the core's file, written the same way by every
+flow that judges anything (``emkit/verdicts.py``):
 
     window.FDTD_VERDICTS={"target": "…", "overall": "warn", "props": [...]};
-
-Beside it rather than in the run folder's index, because an archived result is
-a folder somebody copies: the verdicts travel with the numbers they are about.
-An assignment rather than JSON because the page loads it as a classic
-``<script src>`` -- a subresource load, which ``file://`` allows, where a fetch
-of the same file would be CORS-blocked (design.scan_views says the same of its
-manifests).
 
 Pure stdlib -- no wx, no pcbnew -- so it stays unit-testable off KiCad.
 """
@@ -29,12 +23,12 @@ import json
 from pathlib import Path
 
 from ..applications import db as applications
+from ..emkit import verdicts
 from . import measure, scoring
 
-# The sidecar's name, beside the dump it judges. Fixed by convention on both
-# sides: the page names it in its boot config and resolves it relative to the
-# dump it was pointed at, so nothing has to be passed in the URL.
-FILENAME = "run_verdicts.js"
+# Re-exported: the name is the core's, and this is where every caller on this
+# side already looks for it.
+FILENAME = verdicts.FILENAME
 
 
 def describe(app):
@@ -121,17 +115,15 @@ def _same_reference(dump_text, app):
 def write(dump_path, app):
     """Score the run whose dump is at ``dump_path`` against ``app`` and write
     the sidecar next to it; returns the payload written, or None when the run
-    could not be judged (see :func:`evaluate`) -- in which case any sidecar
-    left there by an earlier, longer record of this run is removed, so a page
-    never shows verdicts belonging to numbers that are no longer beside them.
+    could not be judged (see :func:`evaluate`).
+
+    **The sidecar goes first, before anything is read.** Judging can end three
+    ways -- a table, nothing to judge, and a refusal (a run solved against
+    another impedance, :func:`_same_reference`) -- and two of them must leave
+    no verdicts behind. Clearing up front covers the refusal too, which
+    handling each of them one at a time would not: a page must never show
+    verdicts belonging to numbers that are no longer beside them.
     """
-    dump = Path(dump_path)
-    out = dump.parent / FILENAME
-    payload = evaluate(dump.read_text(encoding="utf-8"), app)
-    if payload is None:
-        out.unlink(missing_ok=True)
-        return None
-    out.write_text(
-        "window.FDTD_VERDICTS=" + json.dumps(payload) + ";\n", encoding="utf-8"
-    )
-    return payload
+    verdicts.write(dump_path, None)
+    text = Path(dump_path).read_text(encoding="utf-8")
+    return verdicts.write(dump_path, evaluate(text, app))

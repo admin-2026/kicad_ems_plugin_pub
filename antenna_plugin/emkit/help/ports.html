@@ -1,0 +1,88 @@
+<!DOCTYPE html>
+<!-- Pre-flight guide for the "ports" problem (see simulate.port_problems).
+     Styled by emkit/assets/palette.css + help_theme.css, linked
+     relative to this file: the help viewer loads the guide from the install
+     tree, where those sheets are siblings, so nothing is templated or copied
+     at display time. Keep it plain HTML -- no module scripts, no CDN, no
+     network. A stylesheet link resolves fine from a file:// page; ES-module
+     fetches are what the embedded WebView CORS-blocks.
+     Half a page for every flow: what a marker *is* and why a run cannot start
+     without one is the same wherever it is read, and how many of them this run
+     wants, which box places them and what the command line for it reads is the
+     flow's own -- it carries the product-sections token where that goes and
+     tools/assemble.py (stage_help) splices in help/ports.part.html from beside
+     that plugin's code. (Spelling that token out in a comment would splice the
+     fragment into the comment: the substitution is a plain text replace.) -->
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Plugin help — Port markers missing</title>
+<link rel="stylesheet" href="../assets/palette.css">
+<link rel="stylesheet" href="../assets/help_theme.css">
+</head>
+<body>
+<main class="doc">
+<h1>Port markers missing</h1>
+<p class="lead">The board does not carry the marker(s) this run is driven
+through, so there is nothing to excite the structure at. The row above says how
+many are wanted and how many are on the board.</p>
+
+<!-- This plugin's own half of the port-marker guide: one marker for one
+     antenna, one numbered marker per element for an array (config.port_refusal). Spliced into
+     emkit/help/ports.html at its product-sections token on the way into the
+     package (tools/assemble.py's stage_help), which is why this is a fragment
+     and not a page -- it has no <html>, it links no stylesheet, and it never
+     ships as a file of its own.
+
+     What a marker is, what --at/--toward mean and why a run cannot start
+     without one are in that file and must not be repeated here. Keep the box
+     and button names true to emkit/gui/sections/marker.py. -->
+<h2>How to fix it, here</h2>
+<ol>
+  <li>Open the <strong>Feed marker</strong> box on the form and press
+      <strong>Generate feed marker</strong>. One marker is the whole of it
+      for a single antenna; an array has one per element, from
+      <strong>+ Add a port</strong> under it. (The same button reads the board back, so
+      it says <em>Show placed feed marker</em> once one is down.)</li>
+  <li>Drag it in the PCB editor until its base sits <strong>on the feed
+      line</strong> and its triangle points <strong>toward the antenna</strong>
+      — the way the current runs out of the feed into the radiator.</li>
+  <li>Come back to this window. The banner re-checks the board when it regains
+      focus, and the row clears when the marker is there.</li>
+</ol>
+<h2>...or from a shell</h2>
+<p>The same marker, placed by coordinate instead of by dragging — which is
+what a board being driven by a script or an agent needs:</p>
+<p><code>antenna-agent port --board board.kicad_pcb --at 117.8,106.9 --toward
+117.8,93.1</code></p>
+<p>No port number is port 1, and running the command again moves the marker
+that is there rather than adding a second. An array numbers each element's
+marker (<code>--port 2</code>, <code>--port 3</code> …) and sets
+<code>port_count</code> in its settings file; a marker past that count is
+named in a warning and left out of the run. The layout verbs place
+this same marker for you (<code>antenna-agent design area</code>,
+<code>antenna-agent design place</code>), so a board laid out from a shell
+arrives with its port already down.</p>
+
+<h2>What the two coordinates mean</h2>
+<p><span class="path">--at</span> is the driven point, on the feed line.
+<span class="path">--toward</span> is any point on the copper it drives: the
+arrow is aimed from the first at the second and only the direction is kept, so
+anywhere along that copper will do. Both are the board's own millimetres — the
+coordinates KiCad's status bar shows. Run the command with no
+<span class="path">--at</span> and it reports the board outline and whatever is
+already marked, which is where those numbers come from.</p>
+
+<div class="note"><strong>Why it blocks the run:</strong> a marker is the port:
+its base is the driven point and its triangle the direction, and the solver
+infers the trace under that point and cuts the one-cell gap it drives across.
+Without it there is no source, no reference and nothing for
+<span class="path">S11</span> to be measured against — the run would be refused
+while the config is written anyway, minutes of gerber plotting later.</div>
+
+<div class="note"><strong>A marker that cannot be read:</strong> the same row
+reports those. Re-place rather than edit by hand any whose graphics have been
+broken up — the decoder reads the shape, not a label.</div>
+</main>
+</body>
+</html>

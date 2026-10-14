@@ -37,6 +37,14 @@ board.</p>
       to the file on save.</li>
 </ol>
 
+<p><strong>With no window</strong> — a board built from a script, say — the
+command line writes the same block, and every number is still yours:</p>
+<pre><code>antenna-agent board stackup --board board.kicad_pcb --copper-um 35 \
+    --dielectric-mm 1.51 --er 4.5 --tand 0.02</code></pre>
+<p>On a board with more than two copper layers give one value per dielectric,
+top first (<code>--dielectric-mm 0.2,1.2,0.2</code>). It refuses a board that
+already has a stackup.</p>
+
 <div class="note"><strong>Why there is no default:</strong> the simulated
 impedance and resonant frequency depend directly on the substrate thickness
 and permittivity. Guessing "typical FR-4" behind your back would produce a

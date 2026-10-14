@@ -24,7 +24,8 @@ system's text colours are left alone (see widgets.muted / emphasize).
 
 import wx
 
-from .widgets import muted
+from .. import settingsdoc
+from .widgets import muted, set_tip
 
 # --- the spacing scale (px) -------------------------------------------------
 # Four steps, and every margin in the window is one of them. HAIR separates a
@@ -44,7 +45,7 @@ TEXT_MARGIN = 2 * GAP + PAD
 TITLE_SCALE = 1.3
 
 
-def _restyle(label, scale=1.0, bold=False):
+def _restyle(label, scale=1.0, bold=False, italic=False):
     """Re-set ``label``'s font from the window's own -- so a title is this
     theme's *relation* to the native font (bold, a third bigger), never a face
     or a point size of our own. A control that answers no font (the test
@@ -55,6 +56,8 @@ def _restyle(label, scale=1.0, bold=False):
         return label
     if bold:
         font = font.Bold()
+    if italic:
+        font = font.Italic()
     if scale != 1.0:
         font.SetPointSize(int(round(font.GetPointSize() * scale)))
     label.SetFont(font)
@@ -81,6 +84,12 @@ def bolded(label):
     must not skim past that isn't a heading (a wrapping hint under a status
     line). ``heading`` builds one; this restyles one built elsewhere."""
     return _restyle(label, bold=True)
+
+
+def italic(label):
+    """An already-built label in the native font, italic -- a command to type,
+    set apart from the prose that introduces it."""
+    return _restyle(label, italic=True)
 
 
 # Why a knob shows its config key at all, and the three places it does it:
@@ -120,10 +129,19 @@ def hint_with_key(hint, key):
     return f"{hint} {key_text(key)}"
 
 
+def tip_with_key(key):
+    """A typed field's tooltip: the knob's entry in the settings reference
+    (settingsdoc.tip), then its config key -- which the placeholder carried
+    until a value was typed over it."""
+    return f"{settingsdoc.tip(key)} {key_text(key)}".lstrip()
+
+
 def with_key(parent, ctrl, key):
     """``ctrl`` followed by the config key it drives, greyed:
-    ``[x] Conformal metal (sub-cell trace edges)   [conformal]``. Returns a
+    ``[x] Conformal metal (sub-cell trace edges)   [conformal]``, with the
+    knob's entry in the settings reference on its tooltip. Returns a
     horizontal sizer, added where the bare control was."""
+    set_tip(ctrl, settingsdoc.tip(key))
     row = wx.BoxSizer(wx.HORIZONTAL)
     row.Add(ctrl, 0, wx.ALIGN_CENTER_VERTICAL)
     row.Add(
@@ -167,10 +185,13 @@ def section_box(parent, title, step=None, rule=True):
     as it filled the wx.StaticBoxSizer this replaced -- and its controls parent
     on ``parent`` (the page's scroll) either way.
 
-    ``rule=False`` is the nested form (theme.group_box): heading only.
+    ``rule=False`` is the nested form (theme.group_box): heading only. The
+    heading label is kept on the sizer as ``box.heading``, for a section that
+    retitles or hides it (the Ports box, folded to one port).
     """
     box = wx.BoxSizer(wx.VERTICAL)
-    box.Add(heading(parent, numbered(title, step)), 0, wx.BOTTOM, HAIR if rule else ROW)
+    box.heading = heading(parent, numbered(title, step))
+    box.Add(box.heading, 0, wx.BOTTOM, HAIR if rule else ROW)
     if rule:
         box.Add(wx.StaticLine(parent), 0, wx.EXPAND | wx.BOTTOM, ROW)
     return box

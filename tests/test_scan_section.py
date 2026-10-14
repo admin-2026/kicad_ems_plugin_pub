@@ -22,11 +22,17 @@ sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent))
 import wx_stub  # noqa: F401,E402  (installs wx)
 from bare_package import load, run_module_tests  # noqa: E402
 
+pcbnew = sys.modules["pcbnew"]  # wx_stub's
+
 registry = load("design.registry")
 sizing = load("design.sizing")
+passfolder = load("emkit.sim.passfolder")
 scan_store = load("design.scan_store")
 wizard_scan = load("design.wizard_scan")
 scan_section = load("gui.sections.scan")
+markers_preview = load("emkit.markers.preview")
+paramrow = load("emkit.gui.paramrow")
+nets = load("emkit.kicad.nets")
 
 F0 = 2.45
 
@@ -52,7 +58,18 @@ class _Host:
 
 class _Area:
     """The Area section's contribution to the spec: a decoded marker sized to
-    the design's own starter area, on-grid, feeding from the bottom edge."""
+    the design's own starter area, on-grid, feeding from the bottom edge --
+    plus its Net picks, which the drawn preview joins as the placed footprint
+    does (both answer "" until the user picks one)."""
+
+    feed_net = ""
+    ground_net = ""
+
+    def feed_net_name(self):
+        return self.feed_net
+
+    def ground_net_name(self):
+        return self.ground_net
 
     def __init__(self, design):
         w, h = design.area_hint_mm(F0)
@@ -212,13 +229,13 @@ def test_every_row_wears_its_own_illustration():
     # The picture beside a row is the design's own artwork for that parameter
     # (Param.icon), loaded from the bundled set at the row's icon size.
     for design, section in _each_design():
-        assert sorted(section._icon) == sorted(p.key for p in design.params)
+        assert sorted(section._rows) == sorted(p.key for p in design.params)
         for param in design.params:
-            bmp, lit, faded = section._icon[param.key]
-            assert lit.image.path.endswith(param.icon), param.key
-            assert lit.image.size == (scan_section.ICON_SIZE,) * 2
-            assert faded.image.alpha == scan_section.ICON_FADED_ALPHA
-            assert bmp.GetBitmap() in (lit, faded)
+            row = section._rows[param.key]
+            assert row.lit.image.path.endswith(param.icon), param.key
+            assert row.lit.image.size == (paramrow.ICON_SIZE,) * 2
+            assert row.faded.image.alpha == paramrow.ICON_FADED_ALPHA
+            assert row.picture.GetBitmap() in (row.lit, row.faded)
 
 
 def test_an_illustrated_row_shows_no_parameter_text():
@@ -226,7 +243,7 @@ def test_an_illustrated_row_shows_no_parameter_text():
     # shipped design illustrates every knob, tests/test_designs.py).
     for design, section in _each_design():
         for param in design.params:
-            assert param.key in section._icon, (design.key, param.key)
+            assert section._rows[param.key].picture is not None, param.key
             assert section._radio[param.key].GetLabel() == "", param.key
 
 
@@ -239,9 +256,9 @@ def test_rows_without_artwork_keep_their_names():
         params = tuple(p._replace(icon="") for p in shipped.params)
 
     section = _section(_Undrawn())
-    assert section._icon == {}
     for param in _Undrawn.params:
-        assert section._radio[param.key].GetLabel() == param.label
+        row = section._rows[param.key]
+        assert row.picture is None and row.name.GetLabel() == param.label
 
 
 def test_the_parameters_name_is_a_hover_away():
@@ -250,7 +267,7 @@ def test_the_parameters_name_is_a_hover_away():
     # tooltip -- what the sweep does is the drawing's job, not a sentence's.
     for design, section in _each_design():
         for param in design.params:
-            for ctrl in (section._radio[param.key], section._icon[param.key][0]):
+            for ctrl in (section._radio[param.key], section._rows[param.key].picture):
                 assert ctrl.tooltip == param.label, (design.key, param.key)
 
 
@@ -263,9 +280,9 @@ def test_only_the_swept_rows_illustration_is_lit():
             section._radio[param.key].SetValue(True)
             section._on_scan_param()
             for other in design.params:
-                bmp, lit, faded = section._icon[other.key]
-                want = lit if other.key == param.key else faded
-                assert bmp.GetBitmap() is want, (design.key, other.key)
+                row = section._rows[other.key]
+                want = row.lit if other.key == param.key else row.faded
+                assert row.picture.GetBitmap() is want, (design.key, other.key)
 
 
 def test_clicking_an_illustration_selects_its_row():
@@ -275,9 +292,8 @@ def test_clicking_an_illustration_selects_its_row():
         for param in design.params:
             section._pick_param(param.key, object())  # the click event
             assert section._swept_param() == param.key, design.key
-            assert (
-                section._icon[param.key][0].GetBitmap() is section._icon[param.key][1]
-            )
+            row = section._rows[param.key]
+            assert row.picture.GetBitmap() is row.lit
 
 
 def test_no_prose_explains_the_sweep():
@@ -477,6 +493,20 @@ def test_spec_rejects_a_single_value_sweep():
         assert "single value" in str(exc)
 
 
+def test_spec_takes_bounds_typed_the_wrong_way_round_as_the_span_they_mean():
+    """The row itself has always sorted them (``_range``); the *spec* passed
+    them through as typed, so a max below its min reached the driver backwards.
+    Both read the pair through one rule now (emkit.gui.paramrow.span)."""
+    design = registry.DESIGNS[0]
+    section = _section(design)
+    section._radio[design.LENGTH_KEY].SetValue(False)
+    section._radio[design.WIDTH_KEY].SetValue(True)
+    section._lo[design.WIDTH_KEY].ChangeValue("2.0")
+    section._hi[design.WIDTH_KEY].ChangeValue("1.0")
+    spec = section._spec()
+    assert (spec["sweep_lo"], spec["sweep_hi"]) == (1.0, 2.0)
+
+
 def test_spec_rejects_a_length_below_the_floor():
     design = registry.DESIGNS[0]
     section = _section(design)
@@ -645,6 +675,13 @@ def test_a_typed_bound_reaches_the_banner_without_a_preview():
     assert section.page.area_check_refreshes == before + 1
 
 
+class _Log:
+    """The page's log control (sections.log.LogCtrl), as a pass empties it."""
+
+    def Clear(self, policy=None):
+        pass
+
+
 def _stub_pass(section, spec):
     """Let ``_start`` go through without a board or a solver: everything it
     does with either is out of scope for the results it keeps.
@@ -655,16 +692,11 @@ def _stub_pass(section, spec):
     starting this one (test_concurrent_runs)."""
     section._sim_dir = lambda: None
     planned = wizard_scan.plan(spec)
-    section._prepare = lambda board, grid_only: (
-        spec,
-        planned,
-        len(planned),
-        "work",
-        (),
-    )
+    section._plan = lambda board, grid_only: (spec, planned, len(planned))
+    section._board_inputs = lambda board: ("work", ())
     section._begin_session = lambda: None
     section._start_worker = lambda *a, **k: None
-    section.page.log_ctrl = wx_stub.wx.TextCtrl(None)
+    section.page.log_ctrl = _Log()
     return planned
 
 
@@ -674,12 +706,12 @@ def _start_a_pass(section):
     splice from."""
     spec = section._spec()
     planned = _stub_pass(section, spec)
-    board = scan_section.pcbnew.GetBoard
-    scan_section.pcbnew.GetBoard = lambda: object()
+    board = pcbnew.GetBoard
+    pcbnew.GetBoard = lambda: object()
     try:
         section._start(grid_only=False)
     finally:
-        scan_section.pcbnew.GetBoard = board
+        pcbnew.GetBoard = board
     return spec, planned
 
 
@@ -735,6 +767,24 @@ class _Marker:
         return []
 
 
+def test_deleting_the_area_marker_takes_the_drawn_antenna_with_it():
+    """A rectangle deleted is deleted. The candidate is drawn inside the marker
+    and solved in its frame, so a board with no marker has nothing the drawing
+    could be about -- it used to stand there for good, since refresh_preview
+    found no marker and returned without ever looking at the board."""
+    section = _section(registry.DESIGNS[0])  # _Area has no marker
+    cleared = []
+    board, clear = pcbnew.GetBoard, markers_preview.clear
+    pcbnew.GetBoard = lambda: object()
+    markers_preview.clear = lambda b: (cleared.append(b), 0)[1]
+    try:
+        assert section.refresh_preview() is False
+    finally:
+        pcbnew.GetBoard = board
+        markers_preview.clear = clear
+    assert cleared
+
+
 def test_a_marker_that_never_had_a_preview_is_left_alone():
     section = _section(registry.DESIGNS[0])
     section.page.area._markers = lambda: [_Marker()]
@@ -780,12 +830,111 @@ def test_a_preview_redraw_rechecks_the_area():
 
 
 # --------------------------------------------------------------------------- #
+# The nets the sketch is drawn on
+# --------------------------------------------------------------------------- #
+class _Shape:
+    """One filled polygon of the drawn preview, as much of a PCB_SHAPE as the
+    net walk touches (a copper shape is a connected item in KiCad 7+, which is
+    what lets a sketch carry a net at all)."""
+
+    def __init__(self, layer_id):
+        self.layer_id = layer_id
+        self.net = ""
+
+    def IsOnLayer(self, layer_id):
+        return self.layer_id == layer_id
+
+    def SetNet(self, net):
+        self.net = net
+
+    def SetNetCode(self, code):
+        self.net = ""
+
+
+class _NetBoard:
+    """A board with nets to pick from, for the preview's net walk."""
+
+    def __init__(self, *names):
+        self.names = names
+
+    def FindNet(self, name):
+        return name if name in self.names else None
+
+
+@contextlib.contextmanager
+def _four_layers():
+    """A four-layer stackup for the net walk to resolve suffixes against."""
+    simulate = load("emkit.sim.simulate")
+    original = simulate.copper_layers
+    simulate.copper_layers = lambda board: [
+        ("F_Cu", 0),
+        ("In1_Cu", 4),
+        ("In2_Cu", 6),
+        ("B_Cu", 2),
+    ]
+    try:
+        yield
+    finally:
+        simulate.copper_layers = original
+
+
+def _netted(section, copper_layer, plane_layer, shapes):
+    """Put the section's net picks (``_preview_nets``) on ``shapes`` the way a
+    redraw does and report what each joined. The drawing itself is the core's
+    (preview.draw_on_nets over kicad.nets.assign, which the shapes stand in for
+    a footprint's items of); what is the wizard's -- and what is under test --
+    is which layer is offered which net."""
+    with _four_layers():
+        nets.assign(
+            _NetBoard("GND", "ANT_FEED"),
+            shapes,
+            section._preview_nets(copper_layer, plane_layer),
+        )
+    return [shape.net for shape in shapes]
+
+
+def test_the_sketch_joins_the_nets_picked_for_the_layers_it_is_drawn_on():
+    """A preview is a drawing, but on an inner layer it is drawn as the same
+    copper the placement will put there — so it joins the same nets, and the
+    user sees the ratsnest to the pour before anything is placed."""
+    section = _section(registry.by_key("patch"))
+    section.page.area.feed_net = "ANT_FEED"
+    section.page.area.ground_net = "GND"
+    shapes = [_Shape(4), _Shape(4), _Shape(6)]  # In1_Cu antenna, In2_Cu plane
+    assert _netted(section, "In1_Cu", "In2_Cu", shapes) == [
+        "ANT_FEED",
+        "ANT_FEED",
+        "GND",
+    ]
+
+
+def test_a_candidate_that_does_not_fit_is_not_on_a_net_at_all():
+    """It isn't on copper: a shape that spills out of the area is drawn on the
+    marker's own User layer, and the caller says so by passing no copper layer.
+    The plane it needs is still real copper, and still joins its net."""
+    section = _section(registry.by_key("patch"))
+    section.page.area.feed_net = "ANT_FEED"
+    section.page.area.ground_net = "GND"
+    shapes = [_Shape(101), _Shape(6)]  # User.1 sketch, In2_Cu plane
+    assert _netted(section, "", "In2_Cu", shapes) == ["", "GND"]
+
+
+def test_nothing_picked_leaves_the_sketch_on_no_net():
+    # The default, and the case that has to keep working: no pick, no net --
+    # including for a shape that had one before the layer moved under it.
+    section = _section(registry.by_key("patch"))
+    drawn = _Shape(4)
+    drawn.net = "ANT_FEED"
+    assert _netted(section, "In1_Cu", "In2_Cu", [drawn]) == [""]
+
+
+# --------------------------------------------------------------------------- #
 # The buttons
 # --------------------------------------------------------------------------- #
 def test_both_passes_start_from_the_same_row_at_rest():
     design = registry.DESIGNS[0]
     section = _section(design)
-    assert section.scan_btn.GetLabel() == "Start scan"
+    assert section.start_btn.GetLabel() == "Start scan"
     assert section.grids_btn.enabled
 
 
@@ -798,13 +947,13 @@ def test_a_running_pass_turns_the_scan_button_into_cancel_and_locks_grids():
             section = _section(design)
             section._running = True
             section._grid_only = grid_only
-            section._sync_scan_buttons()
-            assert section.scan_btn.GetLabel() == cancel, design.key
+            section._sync_buttons()
+            assert section.start_btn.GetLabel() == cancel, design.key
             assert not section.grids_btn.enabled
 
             section._running = False
-            section._sync_scan_buttons()
-            assert section.scan_btn.GetLabel() == "Start scan"
+            section._sync_buttons()
+            assert section.start_btn.GetLabel() == "Start scan"
             assert section.grids_btn.enabled
 
 
@@ -821,16 +970,20 @@ def _board_in(folder):
         def GetFileName(self):
             return str(pathlib.Path(folder) / "board.kicad_pcb")
 
-    saved = scan_section.pcbnew.GetBoard
-    scan_section.pcbnew.GetBoard = _Board
+    saved = pcbnew.GetBoard
+    pcbnew.GetBoard = _Board
     try:
         yield
     finally:
-        scan_section.pcbnew.GetBoard = saved
+        pcbnew.GetBoard = saved
 
 
-def _scan_folder(project, design):
-    return pathlib.Path(project) / "simulation" / "wizard" / design.key
+def _scan_folder(project, design, stamp="20260917-101500"):
+    """Where one scan of ``design`` is kept: its own stamped folder under the
+    design's, the way a run is kept (emkit.sim.passfolder.new_pass)."""
+    return passfolder.new_pass(
+        pathlib.Path(project) / "simulation" / "wizard" / design.key, stamp
+    )
 
 
 def _measured(section):
@@ -856,7 +1009,7 @@ def test_a_saved_scan_is_read_back_when_the_wizard_opens():
         assert results == rows, design.key
         assert ctx["design"] is design, design.key
         assert ctx["area"] == spec["area"], design.key
-        assert section.saved_scan().when, design.key
+        assert section.saved().when, design.key
         assert section.page.footprint.notes, design.key
 
 
@@ -865,7 +1018,7 @@ def test_a_board_with_no_saved_scan_restores_nothing():
         with _board_in(tempfile.mkdtemp(prefix="scan_empty_")):
             assert section.load_saved() is False, design.key
         assert section.results() == ([], None), design.key
-        assert section.saved_scan() is None, design.key
+        assert section.saved() is None, design.key
         assert section.page.footprint.notes == [], design.key
 
 
@@ -882,7 +1035,7 @@ def test_a_saved_scan_never_shadows_this_sessions_results():
     with _board_in(project):
         assert section.load_saved() is False
     assert section.results()[0] is mine
-    assert section.saved_scan() is None  # these are this session's own
+    assert section.saved() is None  # these are this session's own
 
 
 def test_starting_a_scan_forgets_the_saved_one():
@@ -895,10 +1048,10 @@ def test_starting_a_scan_forgets_the_saved_one():
     scan_store.save(_scan_folder(project, design), rows, spec)
     with _board_in(project):
         assert section.load_saved() is True
-        assert section.saved_scan() is not None
+        assert section.saved() is not None
         _stub_pass(section, spec)
         section._start(grid_only=False)
-    assert section.saved_scan() is None
+    assert section.saved() is None
     assert section.results() == ([], spec)
 
 
@@ -933,7 +1086,7 @@ def test_a_grid_pass_leaves_the_saved_scan_alone():
         assert section.load_saved() is True
         _stub_pass(section, spec)
         section._start(grid_only=True)
-        assert section.saved_scan() is not None
+        assert section.saved() is not None
         assert section.results()[0] == rows
     assert scan_store.load(folder).results == rows
 

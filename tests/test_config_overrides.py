@@ -12,6 +12,7 @@ for the cell/ceiling rules, so it needs its place in the package.
 """
 
 import pathlib
+import re
 import sys
 import tempfile
 
@@ -125,6 +126,12 @@ def _write(params, stack=None, overlays=()):
         return (td / "pcb.yaml").read_text(encoding="utf-8")
 
 
+def _keys(text):
+    """Every key the config sets, at any depth -- not what its comments say:
+    those are prose, and prose may say "wave" with no animation recorded."""
+    return set(re.findall(r"^\s*(?:- )?(\w+):", text, re.M))
+
+
 def _entries(text):
     """The emitted stackup as [entry text, ...], one per `- type:` block."""
     body = text[text.index("stackup:") : text.index("# --- copper model")]
@@ -135,7 +142,7 @@ _FEED = {"x": 30.0, "y": -38.0, "dir_x": 0.0, "dir_y": 1.0}
 
 
 def test_yaml_feed_port_is_point_plus_direction():
-    text = _write({"feed": dict(_FEED)})
+    text = _write({"ports": [dict(_FEED)]})
     assert text.startswith(f"config_version: {config.CONFIG_VERSION}\n")
     assert config.CONFIG_VERSION.split(".")[0] == "20"
     body = text[text.index("feed_ports:") :]
@@ -145,6 +152,27 @@ def test_yaml_feed_port_is_point_plus_direction():
     assert "dir_x: 0.0" in body and "dir_y: 1.0" in body
     assert "clear_" not in text
     assert "gap_mm" not in text and "margin_mm: 0.0" in text  # air margin only
+
+
+def test_the_wave_line_is_the_animation_tick():
+    """Ticked, the one port records the antenna's radiation: |E| in the whole
+    space, in 3D (this product's fresh-form pick); not ticked, no port says
+    `wave` at all (the runner's switch) and no memory cap is written."""
+    unrecorded = _write({"ports": [dict(_FEED)], "wave_budget_mb": 64.0})
+    assert not {"wave", "wave_budget_mb"} & _keys(unrecorded)
+    text = _write({"ports": [dict(_FEED)], "wave": True})
+    assert "    wave: e volume" in text[text.index("feed_ports:") :]
+    assert "\nwave_budget_mb: 1024.0\n" in text  # blank: the plugin's 1 GB
+    text = _write(
+        {
+            "ports": [dict(_FEED)],
+            "wave": True,
+            "wave_region": "along",
+            "wave_field": "ez",
+            "wave_budget_mb": 64.0,
+        }
+    )
+    assert "    wave: ez along" in text and "\nwave_budget_mb: 64.0\n" in text
 
 
 def _paste_stack():
@@ -163,7 +191,7 @@ def test_yaml_paste_entries_carry_their_gerber():
     # by its F./B. name. KiCad plots paste positive (the drawn apertures ARE
     # the pads), so no is_negative.
     text = _write(
-        {"feed": dict(_FEED)},
+        {"ports": [dict(_FEED)]},
         stack=_paste_stack(),
         overlays=("paste_top", "paste_bottom"),
     )
@@ -190,7 +218,7 @@ def test_yaml_overlay_without_a_gerber_is_omitted():
     # layer at all: an overlay entry with no gerber says nothing to the runner,
     # so it is left out rather than emitted empty. The foils stay put.
     stack = [{"type": "silk", "name": "F_SilkS"}] + _paste_stack()
-    text = _write({"feed": dict(_FEED)}, stack=stack, overlays=("paste_top",))
+    text = _write({"ports": [dict(_FEED)]}, stack=stack, overlays=("paste_top",))
     types = [e.split("\n")[0] for e in _entries(text)]
     assert types == [
         "- type: paste",
@@ -203,7 +231,7 @@ def test_yaml_overlay_without_a_gerber_is_omitted():
 def test_yaml_core_carries_loss_tangent():
     # The dielectric loss rides through as loss_tangent, not as a derived
     # conductivity: the core entry has loss_tangent and no sigma.
-    text = _write({"feed": dict(_FEED)})
+    text = _write({"ports": [dict(_FEED)]})
     stackup = text[text.index("stackup:") : text.index("# --- copper model")]
     core = stackup[stackup.index("type: core") :]
     core = core[: core.index("- type") if "- type" in core else len(core)]
@@ -212,7 +240,7 @@ def test_yaml_core_carries_loss_tangent():
 
 
 def test_yaml_defaults_are_auto_zeros():
-    text = _write({"feed": dict(_FEED)})
+    text = _write({"ports": [dict(_FEED)]})
     for key in (
         "time_ns",
         "flow_ghz",
@@ -231,12 +259,24 @@ def test_yaml_defaults_are_auto_zeros():
     assert "threads: 0" in text
 
 
+def test_yaml_never_carries_auto_rotate():
+    # The one knob in DEFAULTS the runner does not read: auto_rotate decides
+    # whether the marker's angle becomes rotation_deg (runjob.apply_ports),
+    # and the schema has no such key -- emitting it would be a config the
+    # solver refuses. It travels in the params dict and stops here, either
+    # way round.
+    for state in (True, False):
+        text = _write({"ports": [dict(_FEED)], "auto_rotate": state})
+        assert "auto_rotate" not in text
+        assert "rotation_deg: 0.0" in text
+
+
 def test_yaml_new_knobs_default_to_auto_zeros():
     # All three knobs added over 9.2.0..9.5.0 have a runner-side auto at 0 (a
     # fraction of RAM for the budget, a disk derived from the port for the
     # radius, min(0.1 mm, fed trace / 2) for the connectivity raster since
     # 9.5.0), so the writer spells the 0 out like every other auto.
-    text = _write({"feed": dict(_FEED)})
+    text = _write({"ports": [dict(_FEED)]})
     assert "mesh_budget_gb: 0.0" in text
     assert "auto_ground_radius_mm: 0.0" in text
     assert "min_raster_mm: 0.0" in text
@@ -245,8 +285,8 @@ def test_yaml_new_knobs_default_to_auto_zeros():
 def test_yaml_cell_ceiling_defaults_to_none_and_writes_as_typed():
     # 17.1.0's ceiling on the base cell: 0 = none, spelled out like every other
     # auto, and a typed one emitted beside the cell it bounds.
-    assert "cell_max_mm: 0.0" in _write({"feed": dict(_FEED)})
-    text = _write({"feed": dict(_FEED), "cell_mm": 0.2, "cell_max_mm": 0.5})
+    assert "cell_max_mm: 0.0" in _write({"ports": [dict(_FEED)]})
+    text = _write({"ports": [dict(_FEED)], "cell_mm": 0.2, "cell_max_mm": 0.5})
     assert "cell_mm: 0.2" in text and "cell_max_mm: 0.5" in text
 
 
@@ -255,13 +295,13 @@ def test_yaml_empty_cell_range_raises():
     # so neither can be the one that wins (the runner's CFG-042). Refused here,
     # naming both keys, rather than after a run has been prepared.
     try:
-        _write({"feed": dict(_FEED), "cell_mm": 0.4, "cell_max_mm": 0.2})
+        _write({"ports": [dict(_FEED)], "cell_mm": 0.4, "cell_max_mm": 0.2})
         assert False, "expected RuntimeError for a start above the ceiling"
     except RuntimeError as exc:
         assert "cell_mm" in str(exc) and "cell_max_mm" in str(exc)
     # Equal is a range of one cell, not an empty one.
     assert "cell_max_mm: 0.2" in _write(
-        {"feed": dict(_FEED), "cell_mm": 0.2, "cell_max_mm": 0.2}
+        {"ports": [dict(_FEED)], "cell_mm": 0.2, "cell_max_mm": 0.2}
     )
 
 
@@ -272,22 +312,22 @@ def test_yaml_feature_floor_above_the_ceiling_raises():
     # only a typed one is checked.
     for key in ("feature_min_cell_mm", "via_min_cell_mm"):
         try:
-            _write({"feed": dict(_FEED), "cell_max_mm": 0.2, key: 0.3})
+            _write({"ports": [dict(_FEED)], "cell_max_mm": 0.2, key: 0.3})
             assert False, f"expected RuntimeError for {key} above the ceiling"
         except RuntimeError as exc:
             assert key in str(exc) and "cell_max_mm" in str(exc)
-    assert "cell_max_mm: 0.2" in _write({"feed": dict(_FEED), "cell_max_mm": 0.2})
+    assert "cell_max_mm: 0.2" in _write({"ports": [dict(_FEED)], "cell_max_mm": 0.2})
 
 
 def test_yaml_min_raster_override():
     # Pinned finer than the auto would derive: written as typed.
-    text = _write({"feed": dict(_FEED), "min_raster_mm": 0.02})
+    text = _write({"ports": [dict(_FEED)], "min_raster_mm": 0.02})
     assert "min_raster_mm: 0.02" in text
 
 
 def test_yaml_new_knob_overrides():
     text = _write(
-        {"feed": dict(_FEED), "mesh_budget_gb": 24.0, "auto_ground_radius_mm": 3.5}
+        {"ports": [dict(_FEED)], "mesh_budget_gb": 24.0, "auto_ground_radius_mm": 3.5}
     )
     assert "mesh_budget_gb: 24.0" in text
     assert "auto_ground_radius_mm: 3.5" in text
@@ -298,7 +338,7 @@ def test_yaml_negative_auto_knob_raises():
     # error / silent auto), so it blocks here naming the field.
     for key in ("min_raster_mm", "mesh_budget_gb", "auto_ground_radius_mm"):
         try:
-            _write({"feed": dict(_FEED), key: -1.0})
+            _write({"ports": [dict(_FEED)], key: -1.0})
             assert False, f"expected RuntimeError for {key}"
         except RuntimeError as exc:
             assert key in str(exc) and "negative" in str(exc)
@@ -310,7 +350,7 @@ def test_yaml_outputs_are_the_json_flag_alone():
     # are not merely default-on but gone -- naming one is an error the solver
     # would refuse -- and neither they nor the per-quantity report_* keys of
     # older schemas may reappear.
-    text = _write({"feed": dict(_FEED)})
+    text = _write({"ports": [dict(_FEED)]})
     assert "output_json: false" in text
     assert "data_format" not in text
     for gone in (
@@ -330,28 +370,54 @@ def test_yaml_outputs_are_the_json_flag_alone():
 def test_yaml_scan_output_overrides():
     # The wizard scan asks for the bare-JSON dump (output_json) on top of the
     # two dumps every run writes.
-    text = _write({"feed": dict(_FEED), "output_json": True})
+    text = _write({"ports": [dict(_FEED)], "output_json": True})
     assert "output_json: true" in text
 
 
 def test_yaml_user_values_override_the_autos():
     text = _write(
-        {"feed": dict(_FEED), "cell_mm": 0.35, "pml_cells": 12, "rotation_deg": 30.0}
+        {"ports": [dict(_FEED)], "cell_mm": 0.35, "pml_cells": 12, "rotation_deg": 30.0}
     )
     assert "cell_mm: 0.35" in text
     assert "pml_cells: 12" in text
     assert "rotation_deg: 30.0" in text
 
 
+def test_yaml_air_faces_are_a_block_only_when_a_face_is_set():
+    # Absent, every face takes margin_mm -- the runner's own reading -- so no
+    # face set writes no block at all, rather than six copies of the margin.
+    text = _write({"ports": [dict(_FEED)], "margin_mm": 12.0})
+    assert "margin_mm: 12.0" in text and "margin_faces_mm" not in _keys(text)
+    # Set, the faces given and only those, in the runner's face order, right
+    # under the margin they override; 0 is a face like any other (no air).
+    text = _write(
+        {"ports": [dict(_FEED)], "margin_faces_mm": {"z_lo": 0.0, "x_hi": 40.0}}
+    )
+    bare = [line for line in text.splitlines() if not line.lstrip().startswith("#")]
+    at = bare.index("margin_faces_mm:")
+    assert bare[at - 1] == "margin_mm: 0.0"
+    assert bare[at + 1 : at + 3] == ["  x_hi: 40.0", "  z_lo: 0.0"]
+    assert not bare[at + 3].startswith("  ")
+
+
+def test_yaml_air_faces_are_refused_by_name_before_the_runner_sees_them():
+    # CFG-075 / CFG-074, said here instead of after a run has been prepared.
+    for faces, said in (({"x_up": 3.0}, "x_up"), ({"y_hi": -1.0}, "y_hi")):
+        try:
+            _write({"ports": [dict(_FEED)], "margin_faces_mm": faces})
+            assert False, f"expected RuntimeError for {faces}"
+        except RuntimeError as exc:
+            assert said in str(exc) and "margin_faces_mm" in str(exc), exc
+
+
 def test_yaml_copper_cells_default():
-    # 2 cells across the driven copper unless the speed slider's fastest stop
-    # (or a hand-typed override) drops it to 1.
-    text = _write({"feed": dict(_FEED)})
+    # 2 cells across the driven copper unless Advanced > Mesh says otherwise.
+    text = _write({"ports": [dict(_FEED)]})
     assert "copper_cells: 2" in text
 
 
 def test_yaml_copper_cells_override():
-    text = _write({"feed": dict(_FEED), "copper_cells": 1})
+    text = _write({"ports": [dict(_FEED)], "copper_cells": 1})
     assert "copper_cells: 1" in text
 
 
@@ -361,7 +427,7 @@ def test_yaml_never_writes_the_renamed_trace_cells():
     # trace_cells (CFG-037) rather than reinterpreting it, so that name must
     # not survive anywhere in the emitted config -- not even from a stale
     # params dict.
-    text = _write({"feed": dict(_FEED), "trace_cells": 1})
+    text = _write({"ports": [dict(_FEED)], "trace_cells": 1})
     assert "trace_cells" not in text
     assert "copper_cells: 2" in text
 
@@ -369,26 +435,26 @@ def test_yaml_never_writes_the_renamed_trace_cells():
 def test_yaml_feed_snap_to_center_default_on():
     # Spelled out rather than left to the runner's default: a marker names the
     # line to drive, so the point is centered on the copper it drives.
-    text = _write({"feed": dict(_FEED)})
+    text = _write({"ports": [dict(_FEED)]})
     assert "feed_snap_to_center: true" in text
 
 
 def test_yaml_feed_snap_to_center_off():
-    text = _write({"feed": dict(_FEED), "feed_snap_to_center": False})
+    text = _write({"ports": [dict(_FEED)], "feed_snap_to_center": False})
     assert "feed_snap_to_center: false" in text
 
 
 def test_yaml_mesh_fit_cell_default_on():
     # The runner's default, spelled out (17.0.0): a lattice over the memory
     # budget is re-resolved at the finest cell that fits rather than refused.
-    text = _write({"feed": dict(_FEED)})
+    text = _write({"ports": [dict(_FEED)]})
     assert "mesh_fit_cell: true" in text
 
 
 def test_yaml_mesh_fit_cell_off():
     # The Advanced pane's checkbox cleared: back to the refusal, for a run
     # whose mesh must be the one asked for or nothing.
-    text = _write({"feed": dict(_FEED), "mesh_fit_cell": False})
+    text = _write({"ports": [dict(_FEED)], "mesh_fit_cell": False})
     assert "mesh_fit_cell: false" in text
 
 
@@ -397,7 +463,7 @@ def test_yaml_mesh_fit_cell_is_written_whatever_the_budget():
     # budget says how much, this says what happens past it, and a pinned
     # budget must not silently drop the switch.
     for budget in (0.0, 4.0):
-        text = _write({"feed": dict(_FEED), "mesh_budget_gb": budget})
+        text = _write({"ports": [dict(_FEED)], "mesh_budget_gb": budget})
         assert "mesh_fit_cell: true" in text
         assert f"mesh_budget_gb: {budget}" in text
 
@@ -407,12 +473,12 @@ def test_yaml_mesh_nudge_default_on():
     # the material edges -- copper and the board outline alike, one key for
     # every material -- at the same cell count. The driven cell moves with the
     # rest, so the feed gap is an output of the mesh, not an input to it.
-    text = _write({"feed": dict(_FEED)})
+    text = _write({"ports": [dict(_FEED)]})
     assert "mesh_nudge: true" in text
 
 
 def test_yaml_mesh_nudge_off():
-    text = _write({"feed": dict(_FEED), "mesh_nudge": False})
+    text = _write({"ports": [dict(_FEED)], "mesh_nudge": False})
     assert "mesh_nudge: false" in text
 
 
@@ -421,7 +487,7 @@ def test_yaml_has_no_substrate_nudge_key():
     # The runner refuses that name, so writing it (from a stale settings
     # snapshot, say) would block every run.
     for nudge in (False, True):
-        text = _write({"feed": dict(_FEED), "mesh_nudge": nudge})
+        text = _write({"ports": [dict(_FEED)], "mesh_nudge": nudge})
         assert "mesh_nudge_substrate" not in text
 
 
@@ -430,34 +496,34 @@ def test_yaml_mesh_nudge_is_unconditional():
     # refine_xy: false), the nudge stands alone: it must be written whether
     # refinement is on or off -- with both on it just runs on the refined mesh.
     for refine in (False, True):
-        text = _write({"feed": dict(_FEED), "refine_xy": refine})
+        text = _write({"ports": [dict(_FEED)], "refine_xy": refine})
         assert "mesh_nudge: true" in text
 
 
 def test_yaml_adaptive_off_omits_reach():
     # Adaptive off by default: `adaptive: false` is written, and adaptive_n
     # must NOT appear (the runner rejects an orphan adaptive_n).
-    text = _write({"feed": dict(_FEED)})
+    text = _write({"ports": [dict(_FEED)]})
     assert "adaptive: false" in text
     assert "adaptive_n" not in text
 
 
 def test_yaml_adaptive_on_writes_reach():
     # The "Fastest" speed stop turns adaptive on; the reach then rides along.
-    text = _write({"feed": dict(_FEED), "adaptive": True})
+    text = _write({"ports": [dict(_FEED)], "adaptive": True})
     assert "adaptive: true" in text
     assert "adaptive_n: 0.25" in text  # DEFAULTS reach
 
 
 def test_yaml_adaptive_reach_override():
-    text = _write({"feed": dict(_FEED), "adaptive": True, "adaptive_n": 0.4})
+    text = _write({"ports": [dict(_FEED)], "adaptive": True, "adaptive_n": 0.4})
     assert "adaptive_n: 0.4" in text
 
 
 def test_yaml_adaptive_reach_ignored_when_off():
     # An adaptive_n typed while the slider is off the Fastest stop is silently
     # dropped, so it can't trip the runner's orphan-key error.
-    text = _write({"feed": dict(_FEED), "adaptive_n": 0.4})
+    text = _write({"ports": [dict(_FEED)], "adaptive_n": 0.4})
     assert "adaptive: false" in text
     assert "adaptive_n" not in text
 
@@ -465,14 +531,14 @@ def test_yaml_adaptive_reach_ignored_when_off():
 def test_yaml_refine_off_omits_graded_knobs():
     # refine_xy off by default: refine_n/refine_adaptive must NOT appear (the
     # runner rejects either key with refine_xy: false).
-    text = _write({"feed": dict(_FEED)})
+    text = _write({"ports": [dict(_FEED)]})
     assert "refine_xy: false" in text
     assert "refine_n" not in text
     assert "refine_adaptive" not in text
 
 
 def test_yaml_refine_on_writes_graded_knobs():
-    text = _write({"feed": dict(_FEED), "refine_xy": True})
+    text = _write({"ports": [dict(_FEED)], "refine_xy": True})
     assert "refine_xy: true" in text
     assert "refine_n: 3" in text  # DEFAULTS divisor
     assert "refine_adaptive: true" in text  # DEFAULTS grading
@@ -481,7 +547,7 @@ def test_yaml_refine_on_writes_graded_knobs():
 def test_yaml_refine_n_override():
     text = _write(
         {
-            "feed": dict(_FEED),
+            "ports": [dict(_FEED)],
             "refine_xy": True,
             "refine_n": 5,
             "refine_adaptive": False,
@@ -494,7 +560,7 @@ def test_yaml_refine_n_override():
 def test_yaml_refine_graded_knobs_ignored_when_off():
     # refine_n/refine_adaptive typed while refine_xy is off are silently
     # dropped, so they can't trip the runner's refine_xy: false error.
-    text = _write({"feed": dict(_FEED), "refine_n": 5, "refine_adaptive": False})
+    text = _write({"ports": [dict(_FEED)], "refine_n": 5, "refine_adaptive": False})
     assert "refine_xy: false" in text
     assert "refine_n" not in text
     assert "refine_adaptive" not in text
@@ -506,6 +572,257 @@ def test_yaml_missing_feed_raises():
         assert False, "expected RuntimeError"
     except RuntimeError as exc:
         assert "feed marker" in str(exc)
+
+
+def test_the_feed_says_what_drives_it():
+    """The pulse unless the form picks the continuous wave -- spelled out
+    either way, so the run's config.yaml says what drove it."""
+    port = _write({"ports": [dict(_FEED)]}).split("feed_ports:")[1]
+    assert "    excitation: pulse" in port
+    port = _write({"ports": [dict(_FEED)], "excitation": "cw"}).split("feed_ports:")[1]
+    assert "    excitation: cw" in port
+    try:
+        _write({"ports": [dict(_FEED)], "excitation": "sine"})
+        raise AssertionError("expected a refusal")
+    except RuntimeError as exc:
+        assert "pulse, cw" in str(exc)
+
+
+def test_touchstone_is_on_by_default_but_needs_a_reference():
+    """CFG-051: an ideal source has no resistance for S to be written against,
+    so that run writes none and says why instead of refusing."""
+    assert "\noutput_snp: true\n" in _write({"ports": [dict(_FEED)]})
+    text = _write({"ports": [dict(_FEED)], "port_resistance": "inf"})
+    assert "\noutput_snp: false\n" in text
+    assert "# Touchstone not written: the port is an ideal source" in text
+
+
+# The config lines no form knob sets: where the board's files are, what its
+# stackup is, where the port sits, and the rotation worked out from the markers.
+_NOT_SETTINGS = {
+    "config_version",
+    "edge",
+    "vias",
+    "npth",
+    "stackup",
+    "type",
+    "name",
+    "thickness_mm",
+    "eps",
+    "loss_tangent",
+    "sigma",
+    "path",
+    "show_in_grid",
+    "outdir",
+    "rotation_deg",
+    "report_y",
+    "report_origin_x_mm",
+    "report_origin_y_mm",
+    "feed_ports",
+    "x_mm",
+    "y_mm",
+    "dir_x",
+    "dir_y",
+}
+
+
+def test_every_setting_is_explained_above_its_line():
+    """The comment above a knob's line is its row in the settings reference,
+    the same words its tooltip shows (emkit.settingsdoc) -- and a knob the
+    writer emits with no row there is explained nowhere, which this catches the
+    day the key is added. Every conditional key is switched on so it is
+    written."""
+    switched_on = {
+        "ports": [dict(_FEED)],
+        "wave": True,
+        "adaptive": True,
+        "refine_xy": True,
+        "output_snp": True,
+        "margin_faces_mm": {"x_hi": 40.0, "z_lo": 0.0},
+    }
+    _explained(_write(switched_on).splitlines())
+    # ...and an array's keys: `flow`, and a receiving port's `excite`.
+    array = dict(switched_on, ports=_four(), port_count="2", driven_ports="1")
+    _explained(_write(dict(array, port_resistance="50")).splitlines())
+    # ...and a beam's.
+    _explained(_write(dict(_STEER, wave=True, ports=_four())).splitlines())
+
+
+def _explained(lines):
+    """Every key in ``lines`` has its row's words above its first line (a
+    second port's ``layer`` is explained once, above the first)."""
+    settingsdoc = load("emkit.settingsdoc")
+    block, seen = "", set()
+    for at, line in enumerate(lines):
+        match = re.match(r"(\s*)(?:- )?(\w+):", line)
+        if match and not match[1]:
+            block = match[2]
+        if not match or match[2] in _NOT_SETTINGS:
+            continue
+        indent, key = match.groups()
+        # A block whose entries are window fields of their own explains each
+        # under its dotted key (margin_faces_mm.x_lo).
+        if indent and f"{block}.{key}" in settingsdoc.rows():
+            key = f"{block}.{key}"
+        if key in seen:
+            continue
+        seen.add(key)
+        comment = settingsdoc.comment(key, indent)
+        assert comment, f"{key} has no row in the settings reference"
+        assert lines[at - len(comment) : at] == comment, key
+
+
+# --------------------------------------------------------------------------- #
+# several ports: an array or a MIMO antenna
+# --------------------------------------------------------------------------- #
+def _four():
+    return [
+        {"x": 10.0 * n, "y": -38.0, "dir_x": 0.0, "dir_y": 1.0, "n": n}
+        for n in range(1, 5)
+    ]
+
+
+def _port_entries(text):
+    body = text[text.index("feed_ports:") :]
+    return ["- x_mm:" + e for e in body.split("- x_mm:")[1:]]
+
+
+def _refused(params):
+    try:
+        _write(params)
+    except RuntimeError as exc:
+        return str(exc)
+    raise AssertionError("expected a refusal")
+
+
+_ARRAY = {"port_resistance": "50"}
+
+
+def test_four_ports_are_written_in_number_order_as_the_antenna_flow():
+    text = _write({**_ARRAY, "ports": _four(), "port_count": "4"})
+    entries = _port_entries(text)
+    assert [e.split("\n")[0] for e in entries] == [
+        f"- x_mm: {10.0 * n}" for n in range(1, 5)
+    ]
+    assert "\nflow: antenna\n" in text
+    assert all("excitation: pulse" in e for e in entries)
+
+
+def test_a_receiving_port_says_so_and_nothing_else():
+    text = _write(
+        {
+            **_ARRAY,
+            "ports": _four(),
+            "port_count": "4",
+            "driven_ports": "1 2 4",
+            "wave": True,
+        }
+    )
+    entries = _port_entries(text)
+    assert "excite: false" in entries[2] and "excitation" not in entries[2]
+    assert "wave:" not in entries[2]
+    assert all("wave: e volume" in entries[n] for n in (0, 1, 3))
+    assert "excite" not in entries[0]
+
+
+def test_one_port_writes_no_flow_and_no_excite():
+    text = _write({"ports": _four(), "port_count": "1"})
+    assert "flow:" not in _keys(text) and "excite" not in _keys(text)
+    assert len(_port_entries(text)) == 1
+
+
+def test_the_ports_refusals():
+    three = _four()[:3]
+    assert "4 ports needed, 3 marker(s)" in _refused(
+        {**_ARRAY, "ports": three, "port_count": "4"}
+    )
+    dup = _four()
+    dup[3]["n"] = 3
+    assert "numbered 3" in _refused({**_ARRAY, "ports": dup, "port_count": "4"})
+    assert "No port is driven" in _refused(
+        {**_ARRAY, "ports": _four(), "port_count": "2", "driven_ports": "3"}
+    )
+    assert "ideal source" in _refused(
+        {"ports": _four(), "port_count": "2", "port_resistance": "inf"}
+    )
+
+
+def test_touchstone_beside_a_receiving_port_is_skipped_with_a_note():
+    text = _write(
+        {
+            **_ARRAY,
+            "ports": _four(),
+            "port_count": "2",
+            "driven_ports": "1",
+            "output_snp": True,
+        }
+    )
+    assert "output_snp: false" in text and "port 2 only receives" in text
+
+
+# --------------------------------------------------------------------------- #
+# the beam the ports make together
+# --------------------------------------------------------------------------- #
+_STEER = {
+    **_ARRAY,
+    "port_count": "4",
+    "driven_ports": "1 2 3",
+    "beam": "steer",
+    "beam_theta_deg": "-30:15:30",
+    "beam_phi_deg": "90",
+    "beam_amplitude": "0.5 1 1 0.5",
+}
+
+
+def test_a_steered_scan_is_written_after_the_ports():
+    text = _write({**_STEER, "ports": _four()})
+    block = "\n".join(
+        line
+        for line in text[text.index("beams:") :].split("\n")
+        if not line.lstrip().startswith("#")
+    )
+    assert text.index("feed_ports:") < text.index("beams:")
+    assert block.startswith(
+        "beams:\n  - name: steer\n    steer_theta_deg: -30:15:30\n"
+        "    steer_phi_deg: 90\n    ports: 0.5, 1, 1, 0\n"
+    )
+
+
+def test_fixed_weights_are_written_as_amp_at_degrees():
+    text = _write(
+        {
+            **_STEER,
+            "ports": _four(),
+            "beam": "weights",
+            "beam_phase_deg": "0 -90 -180 -270",
+        }
+    )
+    assert "    ports: 0.5@0, 1@-90, 1@-180, 0\n" in text
+
+
+def test_no_beam_is_the_same_bytes():
+    plain = {**_ARRAY, "ports": _four(), "port_count": "4"}
+    assert _write(plain) == _write({**plain, "beam": "none"})
+
+
+def test_a_beam_over_one_driven_port_is_refused_before_anything_is_plotted():
+    params = {**_STEER, "ports": _four(), "driven_ports": "1"}
+    why = config.port_refusal(params)
+    assert why and "needs two driven ports" in why
+    assert _refused(params) == why
+
+
+def test_a_port_on_another_foil_says_so():
+    """The Ports box's per-port Feed layer reaches the config; a port with
+    none sits on the form's feed_layer."""
+    two = _four()[:2]
+    entries = _port_entries(
+        _write(
+            {**_ARRAY, "ports": two, "port_count": "2", "port2_layer": "B_Cu"},
+            stack=_stack(),
+        )
+    )
+    assert "layer: F_Cu" in entries[0] and "layer: B_Cu" in entries[1]
 
 
 if __name__ == "__main__":

@@ -219,6 +219,12 @@ class _MaterialRow:
             return None
 
     # --- settings -------------------------------------------------------------
+    def name(self, prefix):
+        """Name the controls for the settings keys they write (gui.names)."""
+        self.choice.SetName(f"{prefix}.choice")
+        for key, ctrl in self.fields.items():
+            ctrl.SetName(f"{prefix}.{key}")
+
     def state(self, prefix):
         """This row's pick and typed fields as flat string keys under
         ``prefix`` (``metal0.choice``, ``metal0.sigma``, ...)."""
@@ -317,6 +323,17 @@ class MaterialSelector:
             parent, kgrid, "Solder mask", self._masks, on_change, self._catalog_changed
         )
         self._box.Add(kgrid, 0, wx.EXPAND | wx.TOP, theme.HAIR)
+
+        for row, prefix in self._prefixed():
+            row.name(f"materials.{prefix}")
+
+    def _prefixed(self):
+        """Every row with the prefix its settings keys go under."""
+        return (
+            [(row, f"metal{i}") for i, row in enumerate(self.metal_rows)]
+            + [(row, f"sub{i}") for i, row in enumerate(self.substrate_rows)]
+            + [(self.mask_row, "mask")]
+        )
 
     def sizer(self):
         return self._box

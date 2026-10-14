@@ -14,6 +14,8 @@
     --s1:#3987e5;--s2:#d95926;--s3:#199e70;
     --s4:#c98500;--s5:#d55181;--s6:#008300;
     --ax-x:#e66767;--ax-y:#199e70;--ax-z:#3987e5;
+    /* The wave page's diverging scale: the field's two signs, zero = --bg. */
+    --wave-neg:#3987e5;--wave-pos:#d95926;
     --font-ui:ui-sans-serif,system-ui,-apple-system,"Segoe UI",sans-serif;
     --font-mono:ui-monospace,"JetBrains Mono","IBM Plex Mono",SFMono-Regular,
                 Menlo,Consolas,monospace;
@@ -45,6 +47,30 @@
   canvas.plot{width:100%;height:240px;background:var(--plot);
               border:1px solid var(--line);border-radius:6px;display:block;
               cursor:crosshair}
+  /* The Smith chart (js/smith.js) is square by construction, so it takes its
+     height from its own width rather than the plots' fixed 240 px band; its
+     read-out sits under it in the mono face. */
+  canvas.plot.smith{height:auto;aspect-ratio:1/1}
+  .smithout{font-family:var(--font-mono);font-size:11.5px;color:var(--ink-2);
+            font-variant-numeric:tabular-nums;min-height:2.6em;margin:7px 0 2px}
+  /* The S-parameter legend (js/sparams.js): the matrix itself, a row per
+     port measured and a column per port driven, above both S panels. Each
+     entry wears its trace's stroke under the name; a hidden one fades. */
+  .smatrix{border-collapse:separate;border-spacing:2px;margin:6px 0 2px;
+           width:100%;table-layout:fixed;
+           font-family:var(--font-mono);font-size:11px}
+  .smatrix button{font:inherit;color:var(--ink-2);background:none;border:0;
+                  padding:3px 6px 4px;cursor:pointer;border-radius:3px}
+  .smatrix button:hover{background:rgba(255,255,255,.06);color:var(--ink)}
+  .smatrix button:focus-visible{outline:1px solid var(--accent)}
+  .smatrix tr>:first-child{width:2.4em}
+  .smatrix th button{color:var(--ink-3);width:100%}
+  .smatrix td{text-align:center}
+  .smatrix td button{border-radius:0;box-shadow:inset 0 -2px var(--c);font-variant-numeric:
+                     tabular-nums}
+  .smatrix td button.dash{box-shadow:none;border-bottom:2px dashed var(--c)}
+  .smatrix td button[aria-pressed=false]{opacity:.3}
+  .smhint{font-size:10.5px;color:var(--ink-3);margin:0 0 8px 2px}
   /* Stat tiles: one hairline grid, shared by the report's summary and the
      filter page's figures of merit -- the gap is the rule. */
   .metrics{display:grid;gap:1px;margin:12px 0 4px;background:var(--line);
@@ -67,6 +93,18 @@
   .kv b{margin-left:auto;text-align:right;font-family:var(--font-mono);
         font-weight:500;font-size:12px;color:var(--ink);
         font-variant-numeric:tabular-nums}
+  /* A table of figures (vizTable): the .kv row's look in columns, so the
+     numbers line up digit for digit down each one. The first column is the
+     row's name. Every multi-figure table on these pages is one of these. */
+  table.vtab{width:100%;border-collapse:collapse;margin:4px 0 8px;
+             font-size:12.5px}
+  table.vtab th,table.vtab td{padding:5px 0 5px 10px;text-align:right;
+             font-weight:400;border-bottom:1px solid rgba(255,255,255,.05)}
+  table.vtab tr>:first-child{text-align:left;padding-left:0}
+  table.vtab th{color:var(--ink-3)}
+  table.vtab thead th{font-size:10.5px}
+  table.vtab td{font-family:var(--font-mono);font-size:12px;color:var(--ink);
+             font-variant-numeric:tabular-nums}
   .kv-sec{margin:14px 0 2px;font-size:10px;letter-spacing:.12em;
           text-transform:uppercase;color:var(--ink-3)}
   /* What a run says about itself (js/notices.js): a LIST at the foot of the
@@ -119,6 +157,23 @@
   .togglerow:hover{background:rgba(255,255,255,.045);color:var(--ink)}
   .togglerow .n{margin-left:auto;font-family:var(--font-mono);font-size:11px;
                 color:var(--ink-3);font-variant-numeric:tabular-nums}
+  /* Rows of view controls under a panel, the same rhythm as a toggle row: a
+     label, the control, and a mono read-out ranged right. The report's 3D
+     view and the wave page's player are both built of these; a choice of a
+     few is radio toggle rows inside one (.ctlrow .togglerow). */
+  .ctlrow{display:flex;align-items:center;gap:9px;margin-top:8px;
+          font-size:12px;color:var(--ink-3)}
+  .ctlrow input[type=range]{flex:1;min-width:0}
+  .ctlrow .n{font-family:var(--font-mono);color:var(--ink-2);min-width:3.2em;
+             text-align:right;font-variant-numeric:tabular-nums}
+  .ctlrow .togglerow{margin:0;padding:4px 6px;gap:6px}
+  /* The few actions a page has (play, save): quiet outlined buttons in the
+     rail's own ink, never a filled call to action. */
+  .btn{background:var(--plot);color:var(--ink-2);border:1px solid var(--line-2);
+       border-radius:5px;padding:4px 11px;font:500 12px var(--font-ui);
+       cursor:pointer;transition:border-color .12s ease,color .12s ease}
+  .btn:hover{border-color:var(--ink-3);color:var(--ink)}
+  .btn:disabled{opacity:.4;cursor:not-allowed}
   .swatch{width:10px;height:10px;border-radius:3px;flex:none;
           box-shadow:0 0 0 1px rgba(255,255,255,.14)}
   input[type=checkbox],input[type=radio]{accent-color:var(--accent);
@@ -139,6 +194,12 @@
   .split #side{width:var(--rail-w);padding:0 18px 48px;overflow-y:auto;
         background:var(--rail);border-left:1px solid var(--line);
         scrollbar-width:thin;scrollbar-color:var(--line) transparent}
+  /* The seam is a drag handle (vizRailGrip in pagekit.js sets --rail-w from
+     it). Absolute, so it costs the split no layout: it hovers over the
+     column's own border and only shows itself under the pointer. */
+  .split #railgrip{position:absolute;top:0;bottom:0;right:var(--rail-w);
+        width:9px;margin-right:-4px;z-index:3;cursor:col-resize}
+  .split #railgrip:hover,.split #railgrip.drag{background:var(--accent)}
   .split #side::-webkit-scrollbar{width:9px}
   .split #side::-webkit-scrollbar-thumb{background:var(--line);
         border-radius:5px;border:3px solid var(--rail)}
@@ -220,6 +281,25 @@
   #runlist .run-row.fail{color:var(--ink-3)}
   #runlist .rr-fail{color:var(--v-fail);font-size:10px;letter-spacing:.07em;
        text-transform:uppercase}
+  /* A view list (vizViewList, js/pagekit.js): one button per view -- an
+     antenna report's ports and beams, a network's driven ports -- so it
+     reads as something to press, not a table. The selected one carries the
+     run list's accent tab and wash. */
+  .vlist{display:flex;flex-direction:column;gap:5px}
+  .vlist .vrow{display:flex;align-items:baseline;gap:10px;width:100%;
+       padding:7px 10px;font:inherit;font-size:12.5px;text-align:left;
+       color:var(--ink-2);background:rgba(255,255,255,.03);
+       border:1px solid var(--line-2);border-radius:6px;cursor:pointer;
+       transition:background .12s ease,border-color .12s ease,color .12s ease}
+  .vlist .vrow:hover{background:rgba(255,255,255,.07);
+       border-color:var(--ink-3);color:var(--ink)}
+  .vlist .vrow:focus-visible{outline:2px solid var(--accent);outline-offset:1px}
+  .vlist .vrow.sel{background:rgba(57,135,229,.14);border-color:var(--accent);
+       color:var(--ink);box-shadow:inset 3px 0 0 var(--accent)}
+  .vlist .vrow b{margin-left:auto;font-family:var(--font-mono);
+       font-weight:500;font-size:12px;color:var(--ink);
+       font-variant-numeric:tabular-nums}
+  .vlist .vrow::after{content:'\203A';color:var(--ink-3)}
   .rl-hint{margin:8px 0 0;font-size:10px;letter-spacing:.07em;
            text-transform:uppercase;color:var(--ink-3)}
 

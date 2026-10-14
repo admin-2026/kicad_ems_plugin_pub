@@ -133,6 +133,27 @@ def test_a_pick_fills_the_fields_behind_it():
         assert params["fpattern_ghz"] == 2.45
 
 
+def test_a_named_pick_saves_none_of_the_numbers_it_answers_itself():
+    """The four fields are read on Custom… only (``runjob.form_params``), so
+    behind a named pick they are not the target and the file must not look as
+    though they were: a plausible `freq: 2.45` under `app: <name>` is a line an
+    editor retunes for nothing. Blank, and read back off the pick."""
+    with tempfile.TemporaryDirectory() as td:
+        section = _section(td)
+        _pick(section, BLE)
+        data = section.snapshot()
+        assert data["app"] == BLE
+        for key in ("freq", "bandwidth", "impedance", "return_loss"):
+            assert data[key] == "", key
+        # ... and the fields behind the pick are still filled on the next
+        # window, so dropping to Custom… still starts from its numbers.
+        other = _section(td)
+        other.restore(data)
+        assert other.freq.GetValue() == "2.45"
+        assert other.bandwidth.GetValue() == "83.5"
+        assert other.current_application().f0_ghz == 2.45
+
+
 def test_typing_a_frequency_snaps_back_to_custom():
     with tempfile.TemporaryDirectory() as td:
         section = _section(td)

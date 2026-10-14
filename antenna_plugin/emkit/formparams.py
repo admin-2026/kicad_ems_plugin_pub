@@ -3,7 +3,7 @@
 Two vocabularies meet here, and this is the only place they meet.
 
 A **form** is a flat ``key: value`` string dict: what a section snapshots
-(gui.model), what ``settings.yaml`` holds (emkit.settings), and what a caller
+(gui.model), what the settings file holds (emkit.settings), and what a caller
 hands the command line with ``--settings``. It is spelled the way the window
 reads: ``adv.cell_mm`` is a field in a pane, ``no_refine_xy`` is a checkbox
 saying what it *skips*, ``materials.metal0.choice`` is a picker on a row.
@@ -33,12 +33,14 @@ Three rules this keeps:
   reader of ``pcb.yaml`` will make first (``refuse_config_spellings``).
 
 Pure stdlib -- no wx, no pcbnew: the command line reads this on whatever
-Python the caller has (dev_docs/frontend-lazy-loading.md).
+Python the caller has (docs/frontend-lazy-loading.md).
 """
 
 from . import choices
 from .config import ConfigWriter
-from .options import ADV_FIELDS, SPEED_DEFAULT, SPEED_PRESETS
+from .kicad.modfp import layer_suffix
+from .numbers import finite as to_float
+from .options import SPEED_DEFAULT, SPEED_PRESETS, adv_fields, adv_key, form_owns
 
 # What a knob left out of a run means, and so what a toggle missing from a
 # saved form falls back to: the config's own default (ConfigWriter.DEFAULTS,
@@ -52,11 +54,20 @@ CONFIG_DEFAULTS = ConfigWriter.DEFAULTS
 # ---------------------------------------------------------------------------
 
 
-def to_float(text, fallback):
-    try:
-        return float(str(text).strip())
-    except (TypeError, ValueError):
-        return fallback
+def gather(*checks):
+    """Run every one of ``checks`` -- each a no-argument callable that parses
+    one field and raises ``RuntimeError`` naming it -- and refuse once, naming
+    every field that failed, one per line. A form missing two lines is told
+    both at once rather than one per attempt. The values in order otherwise."""
+    said, out = [], []
+    for check in checks:
+        try:
+            out.append(check())
+        except RuntimeError as exc:
+            said.append(str(exc))
+    if said:
+        raise RuntimeError("\n".join(said))
+    return out
 
 
 def bool_str(value):
@@ -84,11 +95,18 @@ _TOGGLES = (
     # read a run back without this -- which is why it is on the pane and in
     # the form rather than left to whoever hand-writes a pcb.yaml.
     "output_json",
+    # Whether the S-parameters are written as Touchstone too (.sNp) -- the
+    # file a circuit simulator or a matching tool reads.
+    "output_snp",
     "coarse_air",
     "conformal",
     "adaptive",
     "refine_adaptive",
     "feed_snap_to_center",
+    # Whether an off-grid marker turns the whole board (see config's
+    # auto_rotate). Not a knob the runner reads -- it decides the rotation_deg
+    # this side derives -- but a form key like any other toggle.
+    "auto_rotate",
     "mesh_fit_cell",
     "mesh_nudge",
 )
@@ -109,6 +127,8 @@ SPELLED = {
     "refine_xy": "no_refine_xy (the form says what it skips)",
     "boundary": "mur",
     "time_ns": "time / time_auto",
+    "margin_faces_mm": "adv.margin_faces_mm.<face>, one line per face "
+    "(x_lo x_hi y_lo y_hi z_lo z_hi)",
 }
 
 
@@ -128,15 +148,18 @@ def params(form):
     from .. import runjob
 
     refuse_config_spellings(form)
-    out = {"feed_layer": form.get("feed_layer", "")}
+    refuse_typos(form)
+    out = {"feed_layer": layer_suffix(form.get("feed_layer", ""))}
     # In the window's own order (gui.sections.run.collect_run_params): the
-    # product's form, then the Advanced pane, then the pass. It matters where
-    # a flow's own field and an Advanced one write the same config key -- a
-    # sweep's top-of-band and `adv.fmax_ghz` -- and there the pane wins,
-    # because that is the field a user typed *last resort* into.
+    # product's form, then the Advanced pane, then the pass. It matters only
+    # where a flow's own field and an Advanced one write the same config key,
+    # and there the pane wins, because that is the field a user typed *last
+    # resort* into. A flow that would rather not have the overlap at all keeps
+    # the key off the pane (``options.form_owns``).
     runjob.form_params(form, out)  # the product's own half of the form
     advanced(form, out)
     pass_knobs(form, out)
+    wave(form, out)
     return out
 
 
@@ -157,18 +180,21 @@ def defaults():
         "mur": bool_str(preset.boundary == "mur"),
         "conformal": bool_str(preset.conformal),
         "adaptive": bool_str(preset.adaptive),
-        "copper_cells": str(preset.copper_cells),
+        "copper_cells": str(CONFIG_DEFAULTS["copper_cells"]),
         "time_auto": bool_str(not CONFIG_DEFAULTS["time_ns"]),
         "time": "",
         "auto_ground": bool_str(CONFIG_DEFAULTS["auto_ground"]),
+        "wave": bool_str(CONFIG_DEFAULTS["wave"]),
+        "wave_layer": "",
+        "wave_budget_mb": "",
         "feed_layer": "",
     }
     for name in _TOGGLES:
         data.setdefault(name, bool_str(CONFIG_DEFAULTS[name]))
-    for pick in choices.SHARED:
+    for pick in choices.SHARED + choices.WAVE:
         data[pick.key] = pick.default
-    for key, _label, _hint in ADV_FIELDS:
-        data["adv." + key] = ""
+    for key, _label, _hint in adv_fields():
+        data[adv_key(key)] = ""
     return data
 
 
@@ -214,7 +240,7 @@ def _material_starter(metal_count, substrate_count):
 # the halves
 # --------------------------------------------------------------------------- #
 def advanced(form, params):
-    """The Advanced pane's half: the closed lists, the six speed/quality
+    """The Advanced pane's half: the closed lists, the five speed/quality
     toggles the slider drives and the five it does not, the per-layer
     materials, and every numeric field that has been filled in."""
     params.update(picked(form))
@@ -228,14 +254,25 @@ def advanced(form, params):
     for name in _TOGGLES:
         params[name] = _flag(form, name)
     materials(form, params)
-    for key, label, _hint in ADV_FIELDS:
-        text = _read(form, "adv." + key).strip()
+    for key, label, _hint in adv_fields():
+        text = _read(form, adv_key(key)).strip()
         if text:
             value = adv_value(key, label, text)
             if key == "port_resistance":
                 _agrees_on_impedance(label, value, params.get(key))
-            params[key] = value
+            _put(params, key, value)
     return params
+
+
+def _put(params, key, value):
+    """Set Advanced field ``key`` in ``params``. A dotted key is one entry of
+    a config block -- ``margin_faces_mm.x_lo`` is ``x_lo:`` under
+    ``margin_faces_mm:`` -- so it lands nested, the config's own shape."""
+    block, _, entry = key.partition(".")
+    if entry:
+        params.setdefault(block, {})[entry] = value
+    else:
+        params[key] = value
 
 
 def _agrees_on_impedance(label, value, already):
@@ -274,16 +311,49 @@ def pass_knobs(form, params):
     """The knobs of the pass itself: how long to step for, and whether the
     solver may find the board's ground (or source) reference for itself."""
     if _flag(form, "time_auto"):
-        time_ns = 0.0  # 0 = run until the port rings down
+        time_ns = 0.0  # 0 = until the ports ring down (pulse) / settle (cw)
     else:
         time_ns = to_float(_read(form, "time"), None)
         if time_ns is None or time_ns <= 0:
             raise RuntimeError(
                 "Simulation time: enter a positive number of ns, or set "
-                "time_auto (ring-down)"
+                "time_auto (ring-down, or steady state for a continuous wave)"
             )
     params["time_ns"] = time_ns
     params["auto_ground"] = _flag(form, "auto_ground")
+    return params
+
+
+def wave(form, params):
+    """The wave animation: whether the run records one (the Simulate page's
+    Animation tick), which field and where (Advanced > Animation, two closed
+    lists, and for a slice inside the board which dielectric gap -- a copper
+    layer name, blank = next to the feed's copper), and the memory its frames
+    may take -- blank is the config's 1 GB. Which ports' solves it records is
+    the flow's own question (an antenna has one)."""
+    params["wave"] = _flag(form, "wave")
+    for pick in choices.WAVE:
+        params[pick.key] = pick.value(pick.index(_read(form, pick.key)))
+    params["wave_layer"] = layer_suffix(_read(form, "wave_layer"))
+    text = _read(form, "wave_budget_mb").strip()
+    if text:
+        mb = to_float(text, None)
+        if mb is None or not 0 < mb < float("inf"):
+            raise RuntimeError(
+                f"Animation memory: '{text}' is not a positive number of MB "
+                "(blank = 1024)"
+            )
+        params["wave_budget_mb"] = mb
+    return params
+
+
+def excitation(form, params):
+    """What drives a one-port flow's feed (Advanced > Excitation on the
+    Simulate page): ``pulse`` or ``cw``, choices.EXCITATION. A flow that drives
+    several ports picks per port, and reads its own key instead. Not called by
+    ``params``: which of the two a flow has is the flow's (its runjob)."""
+    pick = choices.EXCITATION
+    params[pick.key] = pick.value(pick.index(_read(form, pick.key)))
     return params
 
 
@@ -351,19 +421,13 @@ def _pick_text(form, pick):
 
 
 def preset_index(form):
-    """The speed/accuracy stop this form's toggles are, or ``None`` (custom --
-    also the outcome for an unparseable cells-across-driven-copper value, since
-    no preset can match it)."""
-    copper_cells = to_float(_read(form, "copper_cells"), None)
-    if copper_cells is not None and copper_cells == int(copper_cells):
-        copper_cells = int(copper_cells)
+    """The speed/accuracy stop this form's toggles are, or ``None`` (custom)."""
     state = (
         _flag(form, "coarse_air"),
         not _flag(form, "no_refine_xy"),
         "mur" if _flag(form, "mur") else "pml",
         _flag(form, "conformal"),
         _flag(form, "adaptive"),
-        copper_cells,
     )
     for i, preset in enumerate(SPEED_PRESETS):
         if state == preset.toggles:
@@ -422,24 +486,79 @@ def _flag(form, key):
     return parse_bool(_read(form, key))
 
 
+def spellings():
+    """``{config key: the form key that writes it}`` for every config key a
+    settings file may not use -- the table behind the refusal below, and what
+    ``<cmd> guide`` prints so a caller never has to earn that refusal twice.
+
+    Three sources: the handful whose form spelling is a different idea
+    (``SPELLED``), every Advanced field this install draws (``adv.<key>``), and
+    the knobs this flow states on its own form instead (``options.form_owns``
+    -- where the pane does not draw them, and the form key is the answer)."""
+    spelled = dict(SPELLED)
+    for key, _label, _hint in adv_fields():
+        spelled[key] = adv_key(key)
+    owned = form_owns()
+    spelled.update(owned)
+    # ...and the pane's spelling of a knob this flow's own form owns: the pane
+    # does not draw it here, so nothing would read it.
+    spelled.update({adv_key(key): right for key, right in owned.items()})
+    return spelled
+
+
 def refuse_config_spellings(form):
     """Refuse a config key typed into a form, naming the form's spelling.
 
-    A caller who has read ``pcb.yaml`` will write ``cell_mm:`` into a settings
-    file, and every key here would otherwise be quietly ignored -- a run at the
-    automatic cell, reported as the run that was asked for. The keys a form and
+    A caller who has read the runner's config will write ``cell_mm:`` into a
+    settings file, and every key here would otherwise be quietly ignored -- a
+    run at the automatic cell, reported as the run that was asked for. The
+    keys a form and
     the config genuinely share (``copper_model``, ``mesh_nudge``, ...) are not
     in this table and pass straight through.
     """
-    spelled = dict(SPELLED)
-    for key, _label, _hint in ADV_FIELDS:
-        spelled[key] = "adv." + key
+    spelled = spellings()
     wrong = [(key, spelled[key]) for key in sorted(form) if key in spelled]
     if wrong:
         raise RuntimeError(
             "these are config keys, not form keys — a settings file spells "
             "them differently:\n"
             + "\n".join(f"  {key} → {right}" for key, right in wrong)
+        )
+
+
+# Key families whose members a flow or a board decides (a material row per
+# layer, a design's knobs), so a near miss among them is not a typo this table
+# can see.
+_FAMILIES = ("materials.", "design.", "scan.")
+
+
+def refuse_typos(form):
+    """Refuse a key that is not one but is nearly one -- ``frq`` for
+    ``freq`` -- naming the key it meant.
+
+    A settings file is written by hand, and a mistyped key would otherwise be
+    a key nobody reads: the run goes ahead on the blank or the default the
+    real key has, reported as the run that was asked for. The vocabulary is
+    the fresh form: the shared keys, this flow's own, every Advanced field (a
+    config spelling is refused before this is asked). A key near none of them
+    is let through: the window writes a few of its own beyond the starter (a
+    marker's layer, a port's), and those are not anybody's typo.
+    """
+    import difflib
+
+    from .. import runjob
+
+    known = set(defaults()) | set(runjob.form_starter())
+    wrong = []
+    for key in sorted(form):
+        if key in known or key.startswith(_FAMILIES):
+            continue
+        meant = difflib.get_close_matches(key, known, n=1, cutoff=0.8)
+        if meant:
+            wrong.append(f"  {key} → {meant[0]}")
+    if wrong:
+        raise RuntimeError(
+            "these are not keys a form has — did you mean:\n" + "\n".join(wrong)
         )
 
 

@@ -4,9 +4,10 @@ Five topics, and **each has its own page**: ``run <topic> --help`` is that
 topic's manual and lists the flags that topic takes, which is not the same set
 for any two of them. What is here is what they share.
 
-**Started detached, always.** A solve is minutes -- 429 s for a small board on
-a coarse mesh, measured -- so there is no foreground mode to offer, and
-detaching is the default rather than a flag. Everything after ``run start`` is
+**Started detached, always.** A solve runs from tens of seconds to many
+minutes, depending on the board and the mesh (36 s and 429 s both measured) --
+so there is no foreground mode to offer, and detaching is the default rather
+than a flag. Everything after ``run start`` is
 somebody asking a file what became of that job, which is what makes the id it
 answers the only handle there is.
 
@@ -14,6 +15,13 @@ answers the only handle there is.
 line to the control file the solver polls, which is why that channel was a
 file rather than a signal in the first place: they reach a run started by
 another shell, by a session that has since closed, or by the window.
+
+**Runs on one board may overlap.** Each happens wholly inside its own folder --
+its config, its gerbers, its control file, its dumps
+(``sim.jobs.new_id``, docs/parallel-runs.md) -- so what two of them share
+is the board, the form and the machine. The machine is the one that costs
+something, and a command line reports it rather than asking about it: there is
+nobody here to have the window's dialog with.
 """
 
 import os
@@ -22,6 +30,7 @@ import sys
 import time
 
 from ... import formparams, settings
+from ...cellsize import scan as cellscan
 from ...sim import (
     diagnostics,
     hostos,
@@ -31,7 +40,7 @@ from ...sim import (
     runlock,
     simulate,
 )
-from .. import kicad
+from .. import kicad, render
 
 NAME = "run"
 HELP = "Start a simulation, or deal with one already going"
@@ -49,6 +58,7 @@ def _job_arg(parser):
     parser.add_argument(
         "--job",
         default=None,
+        type=jobs.id_arg,
         help=(
             "Which run, by the id run start answered (e.g. 20260905-162223); "
             "the newest run of this board by default"
@@ -57,20 +67,28 @@ def _job_arg(parser):
 
 
 def _start_args(parser):
-    parser.add_argument(
+    # One of them at most: they are three answers to what the solver is for
+    # (sim.launch's modes), not three switches.
+    mode = parser.add_mutually_exclusive_group()
+    mode.add_argument(
         "--grid-only",
         action="store_true",
         help="Stop after the meshing pass — the cheap way to check the lattice",
     )
-    parser.add_argument(
-        "--settings",
-        default=None,
-        help=(
-            "The settings file this run is built from; the board's own "
-            "simulation/settings.yaml by default. Point it at a copy you "
-            "edited — the window rewrites its own"
-        ),
+    mode.add_argument(
+        "--cell-scan",
+        action="store_true",
+        help="Plan the board at a range of cell sizes and solve nothing: what "
+        "each cell costs and how it draws the copper (read it with "
+        "`results cells`)",
     )
+    parser.add_argument(
+        "--cell-range",
+        metavar="A:B",
+        default=None,
+        help="With --cell-scan: scan only cells from A to B mm (e.g. 0.2:0.6)",
+    )
+    kicad.add_settings_arg(parser, "this run is built from")
     # This run only. What a machine does by default is `docker on` / `off`,
     # and neither of these writes anything down: a caller confining one run
     # should not silently change what the next one does.
@@ -138,12 +156,19 @@ would start off the same file, not a second derivation of it.
 report, costs seconds rather than minutes, and is the cheap way to find out
 that the board was wrong.
 
-A second run on the same board is refused by name. Both would write one
-pcb.yaml, overwrite the same dumps and poll one control file, so a stop meant
-for one would end the other -- what the window prevents by turning its Run
-button into Stop. Anything else in flight is reported and not refused: two
-solvers on one machine only make each other slower, which is a cost the
-window has a dialog for and a command line has nobody to ask about.""",
+--cell-scan meshes nothing and solves nothing: the solver plans the board at
+a range of base cells and writes what each would cost and how it would draw
+the driven copper -- `results cells` reads it. The scan leaves cell_mm to the
+solver, so its Auto row is the cell a run with adv.cell_mm blank gets; to pin
+another, set adv.cell_mm in the settings file. --cell-range A:B zooms in.
+
+A second run on the same board is started, not refused. Everything one run is
+made of is inside the folder its id names -- its config, its gerbers, the
+control file it is stopped through, its dumps -- so two of them collide over
+nothing, and `run stop --job` ends the one it names. What they do share is the
+machine: every solver meshes as if it owned the box, so anything already in
+flight is reported on the way past. That is a cost the window has a dialog for
+and a command line has nobody to ask about.""",
         _start_args,
     ),
     (
@@ -258,9 +283,21 @@ def _start(args):
     # (emkit.formparams), so this run is the run the window would start off
     # the same form -- not a second derivation of it.
     form_path = args.settings or settings.path(sim_dir)
-    form = _form(args, form_path)
+    form = kicad.form(args, sim_dir, "the form a run is made of")
+    # What the form leaves to the board, read off it -- once, here, so the job
+    # records the form as it was run and every later reader (the worker's
+    # verdict, `results show`) judges the run that happened.
+    form = runjob.board_form(board, form)
+    mode = _mode(args)
     params = formparams.params(form)
-    params["outdir"] = sim_dir
+    if mode == launch.CELLS:
+        params = cellscan.planned(params)
+    # Every run started here writes its numbers as bare JSON, whatever the form
+    # says. The .js dump is an assignment no parser will take, and the caller
+    # on this side is an agent holding a terminal rather than a browser -- so a
+    # run nobody can read back is the one outcome this frontend must not have.
+    # The form's own tick still governs the window, where a page is the reader.
+    params["output_json"] = True
 
     # What this run is aiming at, and the form is the only place it comes
     # from: the same field the window's picker writes. Resolved before
@@ -276,18 +313,6 @@ def _start(args):
     if blocker is not None:
         raise RuntimeError(f"{blocker.id}: {blocker.message}")
 
-    # A run already going on *this* board is a collision, not a cost: see the
-    # module docstring. Refused before anything is plotted or written.
-    live = next((j for j in jobs.recent(sim_dir) if j.state == jobs.RUNNING), None)
-    if live is not None:
-        raise RuntimeError(
-            f"job {live.id} is already running on this board, and a second run "
-            "here would overwrite its config and its dumps and share its "
-            "control file.\n"
-            f"Wait for it, or end it early and keep its report:\n"
-            f"  run stop --board {args.board}"
-        )
-
     # Everything *else* in flight is said rather than asked: a command line
     # has nobody to have the window's conversation with. Read before the claim
     # this run's worker will add.
@@ -297,18 +322,33 @@ def _start(args):
     # that is not ready is a sentence with a fix in it, and the caller is
     # standing right here to read it. Found in the worker instead, it would be
     # a line in a log file the caller has to go and find.
-    launcher = launch.prepare(getattr(args, "docker", None))
+    launcher = launch.prepare(
+        getattr(args, "docker", None), project=kicad.project_dir(args.board)
+    )
+    # The stamp is the job id, and the id names the one folder this run happens
+    # in: its config, its gerbers, the control file its solver polls, its
+    # dumps, its record and its log (sim.jobs.new_id). So every verb after this
+    # one takes the same --job and none of them looks anything up -- and two
+    # runs on one board share nothing but the board, the form and the machine,
+    # which is what lets them overlap (docs/parallel-runs.md).
+    #
+    # Minted before the work rather than after it, because the work now happens
+    # in there; nothing above this line has written anything, so a run refused
+    # by pre-flight still leaves no folder behind.
+    job_id = jobs.new_id(sim_dir)
+    work = jobs.directory(sim_dir, job_id)
+    params["outdir"] = work
+
     notes = []
     stack = simulate.collect_stackup(board)
-    gerbers = simulate.plot_gerbers(board, os.path.join(sim_dir, "gerbers"))
+    # Plotted per run rather than once per board: plot_gerbers *empties* the
+    # directory it plots into, which under a solver still meshing is that
+    # run's board changing shape. Tens of kilobytes against a solve of minutes.
+    gerbers = simulate.plot_gerbers(board, simulate.gerber_dir(work))
     runjob.apply_ports(board, params, note=notes.append)
-    yaml_path = os.path.join(sim_dir, "pcb.yaml")
-    simulate.write_config(gerbers, stack, params, yaml_path)
+    yaml_path = str(simulate.config_path(work))
+    notes += simulate.write_config(gerbers, stack, params, yaml_path)
 
-    # The stamp is the job id, and the id names the one folder this run writes
-    # into -- its record, its log and its dumps (sim.jobs). So every verb after
-    # this one takes the same --job, and none of them looks anything up.
-    job_id = time.strftime("%Y%m%d-%H%M%S")
     # Written *before* the worker exists, with no pid yet: the worker's first
     # act is to read this file, so writing it afterwards would be a race it
     # loses on a fast machine. It fills in its own pid, and until it does a
@@ -321,12 +361,14 @@ def _start(args):
             pid=0,
             board=os.path.abspath(args.board),
             form=form,
-            grid_only=bool(args.grid_only),
+            mode=mode,
+            cell_range=args.cell_range or "",
             docker=getattr(args, "docker", None),
             started=time.time(),
+            label=os.path.basename(str(form_path)) + _MODE_LABEL[mode],
         ),
     )
-    _spawn(sim_dir, job_id)
+    spawn_worker(sim_dir, job_id)
     # Everything below this line runs *after* a solve has been started. A
     # rendering path that falls through without returning would start the run
     # and then die printing it, which is exactly what happened once.
@@ -337,11 +379,27 @@ def _start(args):
         "config": yaml_path,
         "solver": launcher.exe,
         "target": _aim(target),
-        "grid_only": bool(args.grid_only),
+        "mode": mode,
+        "grid_only": mode == launch.GRID,
         "board_notes": notes,
         "also_running": list(also_running),
         "startup_grace_s": jobs.STARTUP_GRACE_S,
     }
+
+
+# What a job's label adds for a run that is not a full one.
+_MODE_LABEL = {launch.FULL: "", launch.GRID: ", grid only", launch.CELLS: ", cell scan"}
+
+
+def _mode(args):
+    """What ``run start`` asks the solver for (sim.launch), refusing a cell
+    range without the scan it zooms -- the solver refuses it too, but only
+    after the board has been plotted."""
+    if args.cell_range and not args.cell_scan:
+        raise RuntimeError("--cell-range zooms a scan; it needs --cell-scan")
+    if args.cell_scan:
+        return launch.CELLS
+    return launch.GRID if args.grid_only else launch.FULL
 
 
 def _aim(target):
@@ -367,26 +425,7 @@ def _recorded_aim(form):
         return ""
 
 
-def _form(args, form_path):
-    """The saved form this run is built from, or a refusal that says where one
-    comes from. A board nobody has opened the window on has no settings file,
-    and the answer to that is a starter written here rather than a run
-    assembled out of guesses."""
-    try:
-        return settings.read(form_path)
-    except RuntimeError as exc:
-        if args.settings:
-            raise  # a file the caller named: its own message is the answer
-        raise RuntimeError(
-            f"{exc}\n"
-            "That file is the form a run is made of. The window writes it "
-            "whenever it closes or starts a run; with no window, write a "
-            "starter and fill in what it leaves blank:\n"
-            f"  settings init --board {args.board}"
-        ) from None
-
-
-def _spawn(sim_dir, job_id):
+def spawn_worker(sim_dir, job_id):
     """Launch the worker and let go of it.
 
     Detached on purpose: the shell that started the run may be gone long
@@ -467,15 +506,21 @@ def _log(args):
     job = _pick(sim_dir, args.job, running_only=False)
     whole = jobs.log_lines(sim_dir, job.id)  # read once; sliced and scanned below
     stretch = jobs.resume(whole, args.since)
-    shown = [runcontrol.restate_signal_hint(text) for text in stretch.lines]
+    policy = diagnostics.policy_for(job.form)
+    # Shown under the policy too: a run the window started wrote its log as
+    # the solver printed it (``LogPolicy.shown`` is idempotent on one that
+    # the worker already rewrote).
+    shown = [
+        policy.shown(runcontrol.restate_signal_hint(text)) for text in stretch.lines
+    ]
     if args.severity:
         shown = [
             one.text
             for one in diagnostics.scan(
-                shown, minimum=args.severity, start=stretch.first
+                shown, minimum=args.severity, start=stretch.first, policy=policy
             )
         ]
-    every = diagnostics.scan(whole, minimum=diagnostics.NOTE)
+    every = diagnostics.scan(whole, minimum=diagnostics.NOTE, policy=policy)
     found = diagnostics.at_least(every, diagnostics.WARNING)
     return {
         "job": job.id,
@@ -523,10 +568,16 @@ def _request(args, what):
 
     Both go through the control file, so this reaches a run started by the
     window, by another shell, or by a session that has since closed.
+
+    The file is the picked job's own -- it sits beside the config in that
+    run's folder -- which is what makes a stop reach one of two runs going on
+    this board and leave the other stepping.
     """
     sim_dir = kicad.sim_dir(args.board)
     job = _pick(sim_dir, args.job, running_only=True)
-    control = runcontrol.control_path(os.path.join(sim_dir, "pcb.yaml"))
+    control = runcontrol.control_path(
+        simulate.config_path(jobs.directory(sim_dir, job.id))
+    )
     line = runcontrol.STOP if what == "stop" else runcontrol.SAMPLE
     posted = runcontrol.post(control, line)
     return {
@@ -586,9 +637,11 @@ def _job(job):
         "phase": job.phase,
         "pid": job.pid,
         "target": _recorded_aim(job.form),
-        "grid_only": job.grid_only,
+        "mode": job.mode,
+        "grid_only": job.mode == launch.GRID,
         "elapsed_s": round(job.elapsed_s(), 1),
         "error": job.error,
+        "label": job.label,
     }
 
 
@@ -665,9 +718,8 @@ def _diagnostic_lines(payload):
     rest = found[SHOWN:]  # sliced rather than counted: agent/ does no arithmetic
     if rest:
         out.append(f"  … and {len(rest)} more")
-    out.append(
-        "  read them from the top with: run log --board <board> --severity warning"
-    )
+    warnings = render.command("run", "log", board="<board>", severity="warning")
+    out.append(f"  read them from the top with: {warnings}")
     out.append("")
     return out
 
@@ -677,7 +729,8 @@ def _status_lines(payload):
         return [f"No runs on this board yet ({payload['sim_dir']})."]
     out = [
         f"{j['id']}  {j['state']:<8} {j['phase'] or '—':<6} "
-        f"{j['elapsed_s']:.0f}s{'  ' + j['error'] if j['error'] else ''}"
+        f"{j['elapsed_s']:.0f}s{'  ' + j['label'] if j['label'] else ''}"
+        f"{'  ' + j['error'] if j['error'] else ''}"
         for j in payload["jobs"]
     ]
     if payload["also_running"]:
@@ -703,6 +756,11 @@ def _start_lines(payload):
         out.append(f"  target  {payload['target']}")
     if payload["grid_only"]:
         out.append("  note    grid only — the FDTD solve will not run")
+    if payload.get("mode") == launch.CELLS:
+        out.append(
+            "  note    cell scan — nothing is solved; read it with "
+            + render.command("results", "cells", board="<board>")
+        )
     if payload["also_running"]:
         out.append(
             "  note    also running on this board: "
@@ -711,7 +769,8 @@ def _start_lines(payload):
         )
     out.append("")
     out.append("It runs detached; nothing is waiting for it here. Follow it with:")
-    out.append("  run status  --board <board>")
-    out.append("  run log     --board <board> --since <n>")
-    out.append("  run stop    --board <board>   (still writes a report)")
+    out.append("  " + render.command("run", "status", board="<board>"))
+    out.append("  " + render.command("run", "log", board="<board>", since="<n>"))
+    stop = render.command("run", "stop", board="<board>")
+    out.append(f"  {stop}   (still writes a report)")
     return out

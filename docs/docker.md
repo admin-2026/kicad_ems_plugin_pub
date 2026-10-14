@@ -77,6 +77,72 @@ carries a proprietary, non-commercial-only solver (`LICENSE-solver.txt`), so it
 is not ours to publish and **not yours to push**; and it carries the plugin's
 own code, so an image is only ever right for the release that built it.
 
+## A shell in the container
+
+From the project folder (or with `--board b.kicad_pcb`):
+
+```sh
+antenna-agent docker          # ask -> copy a Dockerfile -> build -> bash in it
+antenna-agent docker --fresh  # the same, replacing the kept container
+```
+
+The first time, it asks whether to use the `antenna-agent` default image
+(`antenna-workbench`) or a `antenna.Dockerfile` of the project's own — whose
+commented-out lines install the Claude Code, Codex and OpenCode CLIs (the
+default Dockerfile has the same lines). It builds whatever is missing, then
+logs you in
+to bash with the project at `/work`. The container is **kept**
+(`antenna-shell-<folder>-<hash>`): the next `antenna-agent docker` goes back into
+it. It has a network, unlike a solve's container, so an agent can reach its
+model; a login is saved under `/work`, i.e. in the project folder.
+
+## A Dockerfile of your own
+
+One board may need something the image has not got — a tool your recipe pulls
+in, a different KiCad, a package the solver's output is post-processed with.
+Copy the recipe into the project and edit it there:
+
+```sh
+antenna-agent docker recipe --board b.kicad_pcb   # writes antenna.Dockerfile beside it
+antenna-agent docker build  --board b.kicad_pcb   # ...and builds it
+```
+
+(The About page's Docker box has the same button, **Use this project's own
+container**, which turns into a greyed **Using this project's own container**
+once there is one — the copy is never written over a file you have edited. The
+line under the buttons names whichever recipe this board's image is built
+from.)
+
+**The file being there is the whole of the opt-in.** From then on that board's
+solves are built from it and run in `antenna-project:<folder>-<hash of its path>`;
+no setting turns it on, and the plugin's own image is left alone for every
+other board. The hash is there so two boards in two folders both called `patch`
+are two images rather than one shared by accident.
+
+**The build context is staged by the plugin, not the project folder.** It holds
+`package/` (the plugin), `binaries/` (the solver builds) and the two licences,
+exactly as the shipped build does — which is what lets your copy be a verbatim
+copy that still builds. A `COPY` of something else in the project folder will
+not find it.
+
+To add a little rather than replace the recipe, delete the copied contents and
+write an overlay on the image you already have:
+
+```dockerfile
+ARG BASE
+FROM ${BASE}
+RUN apt-get update && apt-get install -y --no-install-recommends <yours>
+```
+
+`BASE` is passed in by the build, so the file names no version, survives a
+plugin upgrade, and builds in seconds instead of installing KiCad again.
+
+**Rebuild after editing it.** The build records a hash of the file inside the
+image, so `antenna-agent docker status --board b.kicad_pcb` reports `recipe_changed`
+when the two have parted company — and the window's banner offers the rebuild
+on the row that says so. A plugin upgrade stales this image exactly as it
+stales the other one: your code is in there too.
+
 ## Working inside it
 
 Because KiCad and the command line are in there, the image is somewhere to

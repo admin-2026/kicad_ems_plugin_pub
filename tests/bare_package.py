@@ -21,6 +21,8 @@ development checkout, where the package does not exist as one directory yet
 (see tools/assemble.py).
 """
 
+import functools
+import os
 import pathlib
 import sys
 
@@ -83,9 +85,55 @@ def skip(reason):
     asks the question once (``kicad_board.py``), so a board test that silently
     *passed* on a machine without KiCad is not a thing that can happen.
     """
+    if os.environ.get("EMKIT_E2E_STRICT") and os.environ.get("EMKIT_TIER"):
+        # A publish run of a tier that exists to run these (the board tier,
+        # the e2e suite): everything it can check must have been checked, so
+        # "not here" is a failure rather than a footnote. Plain `make test`
+        # skips the board tests on purpose -- they are the other tier's.
+        raise AssertionError(f"skipped under EMKIT_E2E_STRICT: {reason}")
     if "pytest" in sys.modules:
         sys.modules["pytest"].skip(reason)
     raise Skip(reason)
+
+
+class Unexpected(AssertionError):
+    """A test marked :func:`expected_failure` passed: its finding is fixed,
+    and the mark has to go (with the ledger row's status)."""
+
+
+def expected_failure(finding):
+    """Mark a test as failing on purpose, because of ``finding`` -- a row of
+    ``docs/findings.md`` (``"F7"``).
+
+    A test written to the spec that the code does not meet yet lands red but
+    marked, so the suite stays green and the finding stays visible. The mark
+    is strict both ways: the test must fail while the mark is on it, so a fix
+    that forgets to lift the mark fails the suite too. Under pytest it is
+    ``xfail(strict=True)``; under the bare runner it reports
+    ``xfail <name> — F7``.
+    """
+
+    def mark(fn):
+        @functools.wraps(fn)
+        def wrapped(*args, **kwargs):
+            try:
+                fn(*args, **kwargs)
+            except Skip:
+                raise
+            except (Exception, SystemExit) as exc:  # noqa: BLE001 -- any failure is the finding
+                if "pytest" in sys.modules:
+                    sys.modules["pytest"].xfail(f"{finding}: {exc!r}"[:300])
+                raise _Expected(f"{finding}: {exc!r}"[:300]) from exc
+            raise Unexpected(f"{fn.__name__} passes: {finding} is fixed, lift the mark")
+
+        wrapped.finding = finding
+        return wrapped
+
+    return mark
+
+
+class _Expected(Exception):
+    """A marked test failed, as its mark said it would (bare runner only)."""
 
 
 def run_module_tests(namespace):
@@ -103,5 +151,7 @@ def run_module_tests(namespace):
             fn()
         except Skip as reason:
             print(f"skip {name} — {reason}")
+        except _Expected as why:
+            print(f"xfail {name} — {why}")
         else:
             print(f"ok {name}")

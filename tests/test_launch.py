@@ -49,7 +49,7 @@ def _docker_launcher(arch="amd64"):
 def test_a_native_run_is_what_it_always_was(tmp_path):
     yaml = tmp_path / "pcb.yaml"
     argv, cwd, name = launch.Launcher("/bin/solver").command(
-        str(yaml), grid_only=True, control=str(tmp_path / "run.ctl")
+        str(yaml), launch.GRID, control=str(tmp_path / "run.ctl")
     )
     assert argv == [
         "/bin/solver",
@@ -112,18 +112,44 @@ def test_a_scan_candidate_mounts_the_folder_its_gerbers_are_in(tmp_path):
 
 def test_flags_are_left_alone(tmp_path):
     argv, _cwd, _name = _docker_launcher().command(
-        str(tmp_path / "pcb.yaml"), grid_only=True
+        str(tmp_path / "pcb.yaml"), launch.GRID
     )
     assert "--grid-only" in argv
+
+
+def test_a_cell_scan_is_its_own_flag_and_takes_a_range(tmp_path):
+    yaml = str(tmp_path / "pcb.yaml")
+    argv, _cwd, _name = launch.Launcher("/bin/solver").command(yaml, launch.CELLS)
+    assert argv == ["/bin/solver", yaml, "--cell-scan"]
+    argv, _cwd, _name = _docker_launcher().command(
+        yaml, launch.CELLS, cell_range="0.2:0.6"
+    )
+    assert argv[-3:] == ["--cell-scan", "--cell-range", "0.2:0.6"]
+    assert "--grid-only" not in argv
+    try:
+        launch.flags(launch.GRID, "0.2:0.6")
+        assert False, "a range without a scan was accepted"
+    except ValueError:
+        pass
 
 
 def test_a_second_run_of_a_board_is_not_refused_by_a_leftover_cidfile(tmp_path):
     # The run directory is a board's, not a run's, so a --cidfile in it is
     # written once and refuses (125) every run after. The container name, which
-    # carries the run's stamp, is what a kill uses anyway.
+    # is this run's alone, is what a kill uses anyway.
     argv, _cwd, name = _docker_launcher().command(str(tmp_path / "pcb.yaml"))
     assert "--cidfile" not in argv
     assert name and argv[argv.index("--name") + 1] == name
+
+
+def test_two_runs_started_together_are_not_one_container_name(tmp_path):
+    # The engine refuses a name it already holds, and the name was the time to
+    # the second: two runs started together, and the second died on `docker
+    # run` instead of solving (docs/parallel-runs.md).
+    names = {
+        _docker_launcher().command(str(tmp_path / "pcb.yaml"))[2] for _ in range(5)
+    }
+    assert len(names) == 5
 
 
 def test_a_container_run_is_started_with_a_path_the_engines_helpers_are_on():
@@ -151,8 +177,10 @@ class _Probe:
     def __init__(self, status):
         self.status = status
         self.asked = 0
+        self.project = None  # the last project it was asked about
 
-    def __call__(self, engine="docker", system=None, kicad_version=None):
+    def __call__(self, engine="docker", system=None, kicad_version=None, project=None):
+        self.project = project
         self.asked += 1
         return self.status
 

@@ -88,7 +88,7 @@ def v1_marker(board, center=V1_CENTER, turn_deg=0.0, layer=USER_1):
 def decoded(board):
     """The one marker group on ``board``, decoded."""
     group = board.Groups()[0]
-    return with_kicad(board, lambda: area_marker.decode_marker(group))
+    return with_kicad(board, lambda: area_marker.read(group))
 
 
 def upgrade(board):

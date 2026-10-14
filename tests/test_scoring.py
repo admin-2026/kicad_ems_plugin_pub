@@ -21,8 +21,12 @@ _FREE = scoring.Target(
 
 
 def _result(**kw):
+    # f_res_matched defaults to True: a resonance measure found at the match
+    # depth is the ordinary case, and the tests that care about the other one
+    # pass it explicitly.
     base = {
         "f_res_ghz": None,
+        "f_res_matched": True,
         "s11_db": None,
         "bw_mhz": None,
         "r_ohm": None,
@@ -77,6 +81,59 @@ def test_resonance_in_band_vs_out():
     assert scoring.resonance(_result(f_res_ghz=2.55), _BLE).status == scoring.WARN
     assert scoring.resonance(_result(f_res_ghz=3.2), _BLE).status == scoring.FAIL
     assert scoring.resonance(_result(), _BLE).status == scoring.NONE
+
+
+def test_an_unmatched_dip_is_named_as_one_and_never_passes():
+    """The bug: a patch dipping -4.5 dB at 2.372 GHz was reported as
+    "Resonance 3.8185 GHz" -- the sweep's deepest point, a -5.8 dB feature of
+    the feed network, printed with nothing to say it was a fallback. The dip
+    the target asks about is reported now, and the row says out loud that it
+    never matched, so it cannot pass however well placed it is."""
+    v = scoring.resonance(_result(f_res_ghz=2.44, f_res_matched=False), _BLE)
+    assert v.status == scoring.WARN  # dead in band, but it matches nowhere
+    assert "2.44 GHz" in v.text and "unmatched" in v.text
+    # The desired band is shown beside it, as on any warn.
+    assert "2.4835" in v.text
+
+
+def test_an_unmatched_dip_out_of_band_still_fails():
+    v = scoring.resonance(_result(f_res_ghz=3.82, f_res_matched=False), _BLE)
+    assert v.status == scoring.FAIL and "unmatched" in v.text
+
+
+def test_a_sweep_with_no_dip_says_so_rather_than_showing_a_dash():
+    """A dash is what an unmeasured property looks like. "This sweep resonates
+    nowhere" is a measurement, and reads as one."""
+    v = scoring.resonance(_result(f_res_ghz=None, s11_db=-1.2), _BLE)
+    assert v.status == scoring.NONE and "none" in v.text and v.text != "—"
+
+
+def test_a_measured_run_with_no_band_says_none_rather_than_dashing():
+    """Same rule as the resonance row: a dash means "nobody measured this",
+    and a sweep that was measured and held no span at the target's depth is a
+    measurement."""
+    assert scoring.bandwidth(_result(bw_mhz=None, s11_db=-4.5), _BLE).text != "—"
+    assert scoring.bandwidth(_result(bw_mhz=None), _BLE).text == "—"
+
+
+def test_a_row_nothing_measured_keeps_its_dash():
+    """The chooser's unsimulated row, and a candidate that failed to solve:
+    no sweep was read, so the resonance cell is the em dash that means "not
+    measured" -- not the sentence that means "measured, and there is none"."""
+    assert scoring.resonance({}, _BLE).text == "—"
+    assert scoring.resonance(_result(), _BLE).text == "—"
+
+
+def test_an_unmatched_resonance_drags_the_overall_down():
+    """An antenna that matches nowhere must not come back an overall pass on
+    the strength of a dip sitting in the right place."""
+    r = _result(f_res_ghz=2.44, f_res_matched=False, s11_db=-4.5, r_ohm=20, x_ohm=-30)
+    assert scoring.evaluate(r, _BLE)["overall"] == scoring.FAIL  # return loss
+    # Even with nothing else judged, the resonance row alone keeps it off pass.
+    assert (
+        scoring.evaluate(_result(f_res_ghz=2.46, f_res_matched=False), _FREE)["overall"]
+        == scoring.WARN
+    )
 
 
 def test_resonance_without_band_uses_f0_tolerance():

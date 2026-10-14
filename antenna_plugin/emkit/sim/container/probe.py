@@ -9,13 +9,29 @@ somebody -- an agent, a script -- who cannot see a window and has only the text.
 
 The states, quietest failure first::
 
+    INSIDE       this process is itself running inside the image
     NO_DOCKER    no `docker` on PATH
     NO_DAEMON    the command is there and the daemon is not answering
     DENIED       the daemon is there and will not talk to this user
     NO_IMAGE     ready, but no image for this release has been built
     STALE        an image is there, built by an older release of the plugin
     KICAD_OLDER  the image's KiCad is older than the one running this
+    NO_PROJECT   this project has a recipe of its own and no image from it
+    RECIPE_NEW   that recipe has been edited since its image was built
     READY        nothing in the way
+
+``INSIDE`` is the one that is not about the engine at all: the image holds this
+command line too, so every verb here is as runnable inside the container as
+outside it -- and asked in there, the whole question is answered already. A
+probe that went on to look for `docker` would find none and say "install Docker
+Engine", which is advice about the *host* given to somebody who is already in
+the container it built.
+
+The last two are only reachable for a caller that named a project, and only
+once everything above them is settled -- a project's recipe is built *from* the
+install's image being buildable, and its states are about a second image rather
+than a second kind of trouble. Which of the two images a state is about is
+:attr:`Status.image`, and ``Status.recipe`` is the file when there is one.
 
 Three of those exist because of what the image *is*. It carries the plugin's
 own code, so an upgrade leaves it stale (``STALE``); and it carries KiCad, so
@@ -35,18 +51,22 @@ is not is still testable on the machine it is.
 """
 
 import json
+import os
 import subprocess
 
 from .... import product
 from .. import builds, hostos
-from . import cmd, enginepath, image
+from . import cmd, enginepath, image, recipe
 
+INSIDE = "inside"
 NO_DOCKER = "no_docker"
 NO_DAEMON = "no_daemon"
 DENIED = "denied"
 NO_IMAGE = "no_image"
 STALE = "stale"
 KICAD_OLDER = "kicad_older"
+NO_PROJECT_IMAGE = "no_project_image"
+RECIPE_CHANGED = "recipe_changed"
 READY = "ready"
 
 # How long the engine gets to answer a question about itself. It answers at
@@ -70,12 +90,19 @@ class Status:
     prints them, and neither writes its own words for a state.
     """
 
-    def __init__(self, state, detail="", remedy="", arch=None, kicad=None):
+    def __init__(
+        self, state, detail="", remedy="", arch=None, kicad=None, tag=None, recipe=None
+    ):
         self.state = state
         self.detail = detail
         self.remedy = remedy
         self.arch = arch  # the container architecture, once the engine says
         self.kicad = kicad  # the KiCad in the image, once one exists
+        # Which image this is about, and the project recipe it was built from
+        # when it is a project's own. The install's own image unless said
+        # otherwise, which is every state reached before a project is looked at.
+        self.image = tag or image.tag()
+        self.recipe = recipe
 
     @property
     def ready(self):
@@ -99,7 +126,8 @@ class Status:
             "remedy": self.remedy,
             "arch": self.arch,
             "kicad": self.kicad,
-            "image": image.tag(),
+            "image": self.image,
+            "recipe": self.recipe,
             "solver": build.filename(product.BINARY) if build else None,
         }
 
@@ -133,6 +161,20 @@ def _denied_remedy(os_key):
 # --------------------------------------------------------------------------- #
 # asking
 # --------------------------------------------------------------------------- #
+# Where the image puts the install (the Dockerfile's `COPY package /opt/plugin`)
+# -- and so the tell that a process is running inside one: this very file is in
+# there. Read off the path rather than off an environment variable, because a
+# variable would only be in images built after it was added, while every image
+# there has ever been copies the plugin to this path.
+INSTALL_DIR = "/opt/plugin"
+
+
+def inside(path=None):
+    """Whether this process is running inside the workbench image."""
+    here = os.path.abspath(path or __file__)
+    return here == INSTALL_DIR or here.startswith(INSTALL_DIR + "/")
+
+
 def _run(argv, timeout=TIMEOUT_S):
     """Run a short engine command. Returns ``(status, stdout, stderr)``, with
     status None when the command could not be started at all."""
@@ -185,14 +227,29 @@ def _image_labels(engine, tag):
     return found if isinstance(found, dict) else {}
 
 
-def status(engine="docker", system=None, kicad_version=None):
+def status(engine="docker", system=None, kicad_version=None, project=None):
     """Probe, and answer one :class:`Status`.
 
     ``kicad_version`` is the host KiCad's ``(major, minor)`` when the caller
     has one -- the window has, a command line on a machine with no KiCad has
     not, and where it is unknown the comparison is simply not made rather than
     guessed at.
+
+    ``project`` is the KiCad project folder a run would be for, when there is
+    one. A folder with a recipe in it (``recipe.find``) is asked about its own
+    image *after* the install's, which is both the order the two are built in
+    and the order they are worth reporting in: a project image cannot be built
+    until the one it is built from is there.
     """
+    if inside():
+        return Status(
+            INSIDE,
+            "this is running inside the container already -- the image holds "
+            "this command line as well as the solver",
+            "Nothing to build here: a solve started in here runs natively, "
+            "inside this container. The image is the host's to manage.",
+        )
+
     os_key = builds.host_os(system)
     problem, arch = _engine(engine, os_key)
     if problem is not None:
@@ -229,7 +286,63 @@ def status(engine="docker", system=None, kicad_version=None):
             arch=arch,
             kicad=found_kicad,
         )
+
+    found_recipe = recipe.find(project)
+    if found_recipe is not None:
+        return _project_status(engine, found_recipe, arch, found_kicad, kicad_version)
     return Status(READY, f"{tag} is ready", "", arch=arch, kicad=found_kicad)
+
+
+def _project_status(engine, found_recipe, arch, base_kicad, kicad_version=None):
+    """Where this project's own image stands, the install's being ready.
+
+    Three answers, and the middle one is the reason this exists: a recipe the
+    user edits has no version to compare, so the build wrote its hash into the
+    image and this reads it back. An image whose recipe has moved on is not
+    wrong in any way the engine can see -- it is simply not what the file in
+    front of the user says any more, which is a thing only the file can report.
+    """
+    project = os.path.dirname(found_recipe)
+    name = os.path.basename(found_recipe)
+    tag = image.project_tag(project)
+    shared = {"arch": arch, "kicad": base_kicad, "tag": tag, "recipe": found_recipe}
+
+    labels = _image_labels(engine, tag)
+    if labels is None:
+        return Status(
+            NO_PROJECT_IMAGE,
+            f"this project has its own {name} and no image built from it",
+            "Build the image: this board's solves run in that one.",
+            **shared,
+        )
+    # Whatever KiCad *this* image says it has, which for anything but a rewritten
+    # recipe is the one the install's image has (image.project_labels).
+    shared["kicad"] = labels.get(image.KICAD_LABEL) or base_kicad
+    found_version = labels.get(image.VERSION_LABEL)
+    if image.stale(found_version):
+        return Status(
+            STALE,
+            f"{tag} was built by {product.NAME} {found_version or 'an older release'}",
+            "Rebuild the image: this install's code is what goes inside it.",
+            **shared,
+        )
+    if labels.get(image.RECIPE_LABEL) != recipe.digest(found_recipe):
+        return Status(
+            RECIPE_CHANGED,
+            f"{name} has changed since {tag} was built",
+            "Rebuild the image, or the edit does not reach a run.",
+            **shared,
+        )
+    older = _kicad_older(shared["kicad"], kicad_version)
+    if older is not None:
+        return Status(
+            KICAD_OLDER,
+            f"{older} -- this project's {name} decides which",
+            "Rebuild the image, or change the KiCad its recipe installs. Until "
+            "then a board saved by your KiCad cannot be read inside it.",
+            **shared,
+        )
+    return Status(READY, f"{tag} is ready", "", **shared)
 
 
 def _kicad_older(in_image, host):

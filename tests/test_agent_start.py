@@ -3,9 +3,10 @@
 The shared suite covers what ``run start`` *refuses* and in whose words
 (``tests/test_agent_run.py``); this covers the other half, which is not a core
 test. Whether a board can run at all is the product's answer -- its markers
-have to be the ports this flow needs -- and the fixture boards are antennas, so
-an SI plugin running the same core test would be refused by its own config
-writer for having one marker where it wants two.
+have to be the ports this flow needs -- and the fixtures are one board per
+topology: this one names the antenna it runs on, where the core's single
+start test takes whichever fixture its own flow's ports read off
+(kicad_board.runnable).
 
 What is under test is the mechanics around the solver, not the solver: the
 spawn is stubbed, and nothing here costs more than reading a board.
@@ -13,23 +14,22 @@ spawn is stubbed, and nothing here costs more than reading a board.
     python3 tests/test_agent_start.py   (or pytest)
 """
 
-import io
-import json
 import os
 import pathlib
 import sys
 import tempfile
 
 sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent))
+import clirun  # noqa: E402
 from bare_package import load, run_module_tests  # noqa: E402
-from kicad_board import fixture  # noqa: E402
+from kicad_board import fixture, pcbnew  # noqa: E402
 
-cli = load("emkit.agent.cli")
 formparams = load("emkit.formparams")
 jobs = load("emkit.sim.jobs")
 runjob = load("runjob")
 run_verb = load("emkit.agent.verbs.run")
 settings = load("emkit.settings")
+simulate = load("emkit.sim.simulate")
 
 BOARD = "patch_antenna"
 
@@ -42,6 +42,9 @@ BOARD = "patch_antenna"
 FORM = dict(
     formparams.starter(("F_Cu", "B_Cu"), 1),
     freq="2.44",
+    # ...and the impedance the port is driven through, which a starter leaves
+    # blank and nothing invents (runjob._port_resistance).
+    impedance="50",
     **{"adv.cell_mm": "0.5", "materials.sub0.choice": "FR-4"},
 )
 
@@ -60,25 +63,26 @@ def _start(path):
     """``run start``, without letting go of a detached worker: the solver is
     the one part of this that costs minutes and the one part nothing here is
     testing."""
-    real, spawned = run_verb._spawn, []
-    run_verb._spawn = lambda sim_dir, job_id: spawned.append((sim_dir, job_id))
-    out = io.StringIO()
-    stdout = sys.stdout
-    sys.stdout = out
+    real, spawned = run_verb.spawn_worker, []
+    run_verb.spawn_worker = lambda sim_dir, job_id: spawned.append((sim_dir, job_id))
     try:
-        code = cli.main(["--json", "run", "start", "--board", path])
+        code, payload = clirun.payload("run", "start", "--board", path)
     finally:
-        sys.stdout = stdout
-        run_verb._spawn = real
-    return code, json.loads(out.getvalue()), spawned
+        run_verb.spawn_worker = real
+    return code, payload, spawned
 
 
 def test_a_start_prepares_the_run_writes_a_job_and_spawns_a_worker():
     path, sim_dir = _board()
     code, payload, spawned = _start(path)
     assert code == 0, payload
-    # The config the solver will be pointed at, really written.
+    # The config the solver will be pointed at, really written -- inside the
+    # run's own folder, which is where a run happens: its gerbers and its
+    # dumps are in there too, so runs of one board overlap without colliding
+    # (docs/parallel-runs.md).
     assert os.path.isfile(payload["config"])
+    assert os.path.dirname(payload["config"]) == jobs.directory(sim_dir, payload["job"])
+    assert not os.path.isfile(os.path.join(sim_dir, "pcb.yaml"))
     # A job file, and a worker told which one it is.
     job = jobs.read(sim_dir, payload["job"])
     assert job is not None and job.state == jobs.RUNNING
@@ -88,6 +92,19 @@ def test_a_start_prepares_the_run_writes_a_job_and_spawns_a_worker():
     # fast machine. It fills in its own pid, and until it does, a job with no
     # pid reads as starting rather than as lost.
     assert job.pid == 0
+
+
+def test_a_run_started_here_always_writes_its_numbers_as_bare_json():
+    """The ``.js`` dump is a page's payload -- an assignment no JSON parser
+    takes -- and the caller on this side is holding a terminal, not a browser.
+    So ``output_json`` is forced on for every run started here, whatever the
+    form's tick says (the form's is off, as a starter's is)."""
+    path, sim_dir = _board()
+    assert settings.load(sim_dir)["output_json"] == "false"
+    code, payload, _ = _start(path)
+    assert code == 0, payload
+    written = open(payload["config"], encoding="utf-8").read()
+    assert "output_json: true" in written
 
 
 def test_the_answer_comes_after_the_run_has_been_started():
@@ -108,13 +125,13 @@ def test_the_port_comes_off_the_board_not_out_of_the_saved_parameters():
     board every time. A marker the user has since dragged has to move the run
     with it, which is the whole point of the marker being on the board."""
     path, sim_dir = _board()
-    assert "feed" not in formparams.params(settings.load(sim_dir))
+    assert "ports" not in formparams.params(settings.load(sim_dir))
     notes = []
     params = runjob.apply_ports(
         fixture(BOARD, into=tempfile.mkdtemp(prefix="agent_ports_")), {}, notes.append
     )
-    assert params["feed"]  # a point and a direction, off the placed marker
-    assert notes and "feed marker" in notes[0]
+    assert params["ports"]  # a point and a direction, off the placed marker
+    assert notes and notes[0].startswith("port 1 ")
 
 
 def test_the_form_is_the_only_place_the_design_target_comes_from():
@@ -196,7 +213,38 @@ def test_an_application_this_install_does_not_have_is_refused_by_name():
     code, payload, spawned = _start(path)
     assert code == 1 and "No Such Band" in payload["error"]
     assert spawned == [] and jobs.recent(sim_dir) == []
-    assert not os.path.isfile(os.path.join(sim_dir, "pcb.yaml"))
+    # Not even the run's folder: the id is minted after the refusals.
+    assert not os.path.isdir(str(simulate.results_dir(sim_dir)))
+
+
+def test_a_board_with_no_feed_marker_is_a_preflight_blocker():
+    """The port is the one thing a run needs that pre-flight used to say
+    nothing about: it answered "No problems with the board itself" (and listed
+    the port markers among what it had checked) for a board the config writer
+    then refused -- after the gerbers had been plotted. The refusal is the
+    writer's own words, said before anything is written."""
+    feed_marker = load("emkit.markers.feed_marker")
+    config = load("config")
+
+    path, sim_dir = _board()
+    board = pcbnew().LoadBoard(path)
+    for fp in feed_marker.marker_footprints(board):
+        # DeleteStructure, never Remove: Remove hands the footprint to nobody,
+        # and freeing the board afterwards takes the next LoadBoard in this
+        # process down with it (it comes back a bare SwigPyObject).
+        fp.DeleteStructure()
+    board.Save(path)
+
+    board = pcbnew().LoadBoard(path)
+    blockers = [p for p in simulate.preflight(board, {}) if p.severity == "block"]
+    assert [p.id for p in blockers] == ["ports"]
+    assert blockers[0].message == config.port_refusal({})
+    assert simulate.help_page(blockers[0])  # ...and the row's guide is installed
+
+    # ...and the same sentence from `run start`, with nothing plotted for it.
+    code, payload, spawned = _start(path)
+    assert code == 1 and "feed marker" in payload["error"]
+    assert spawned == [] and not os.path.isdir(str(simulate.results_dir(sim_dir)))
 
 
 if __name__ == "__main__":

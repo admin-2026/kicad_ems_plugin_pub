@@ -38,6 +38,8 @@ No wx, no pcbnew. What is deliberately *not* here:
 
 import os
 
+from . import launch
+
 # The two phases of a run, in order. Only the solve produces results, so only
 # it can be snapshotted or stopped into a report. Both frontends name them
 # from here: the window puts them on a button, a job file records them, and a
@@ -58,10 +60,11 @@ def solve(
     exe,
     run_dir,
     stamp,
-    grid_only=False,
+    mode=launch.FULL,
     on_phase=_ignore,
     on_grid=_ignore,
     cancelled=_never,
+    cell_range=None,
 ):
     """Run the solver, archiving the grid the moment it is written and moving
     the run to its solve phase there.
@@ -84,12 +87,16 @@ def solve(
     through the session; this is the narrower case of a request that arrived
     while nothing was running.
 
+    ``mode`` is :mod:`sim.launch`'s: a full run, the lattice alone, or the
+    cell-size scan -- which writes no grid, so nothing is archived for it and
+    the run never reaches its solve phase (``cell_range`` zooms it).
+
     Raises whatever the run raised. A half-finished run has no useful return
     value, and the caller's finish path wants the exception either way.
     """
     from . import simulate
 
-    yaml_path = os.path.join(str(run_dir), "pcb.yaml")
+    yaml_path = str(simulate.config_path(run_dir))
     on_phase(MESH)
 
     archived = []
@@ -98,22 +105,28 @@ def solve(
         # Called from the session's line watch, so it runs while the solver is
         # still going: the phase first, then the archive, so a caller told the
         # solve has begun cannot be told it after the grid it produced.
-        if not grid_only:
+        if mode == launch.FULL:
             on_phase(SOLVE)
         archived.append(simulate.archive_dump(run_dir, simulate.GRID, stamp))
         on_grid(archived[-1])
 
-    session.on_grid = grid_written
+    # A scan writes no grid -- its own "Wrote <stem>_cellscan.js" has the grid
+    # marker's shape (runsession), so a scan does not listen for one -- and a
+    # grid in its folder afterwards is an earlier run's.
+    scan = mode == launch.CELLS
+    session.on_grid = None if scan else grid_written
     # The reports are archived by whoever is watching the session's output
     # markers: one per snapshot, plus the run's final set -- and an interrupted
     # run writes its final set just the same, from the record so far, which is
     # the whole point of the cooperative stop.
-    session.run(exe, yaml_path, grid_only=grid_only)
+    session.run(exe, yaml_path, mode, cell_range)
     # A run that finished without ever saying so -- a solver too old to print
     # the marker -- still wrote the dump, and a run with no archived grid is a
     # run nobody can check the mesh of. Late is better than never.
-    if not archived and os.path.isfile(
-        os.path.join(str(run_dir), simulate.DUMPS[simulate.GRID])
+    if (
+        not scan
+        and not archived
+        and os.path.isfile(os.path.join(str(run_dir), simulate.DUMPS[simulate.GRID]))
     ):
         grid_written()
     _check(cancelled)

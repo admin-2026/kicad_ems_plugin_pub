@@ -148,16 +148,17 @@ the solver is interruptible, so the buttons follow what the run is doing:
   normal report, so the button reads **Snapshotting** and is disabled until that
   report lands.
 - Every report says what it covers — the equivalent simulated time (ns)
-  against the planned length, and the ring-down level reached — in the run log,
+  against the planned length, and the ring-down level reached (or, for a
+  continuous wave, how steady the ports got) — in the run log,
   in the status line and in the result window's title. A report written from a
   2 ns record must never read like a converged 20 ns one.
 
 During the meshing pass there are no results to write, so the button reads
 **Cancel** and stops the run outright. Details:
-[dev_docs/interruptible-runs.md](../dev_docs/interruptible-runs.md).
+`docs/interruptible-runs.md` (maintainer's checkout).
 
 The pages are `antenna_plugin/emkit/viewer/`, the simulator's own front end shipped
-as a verbatim copy (`docs/viewer.md`, in this checkout, records where each file
+as a verbatim copy (`pub_docs/viewer.md`, in this checkout, records where each file
 came from — keeping the copy in step is a job for a tree that has `ems/` beside
 it). `simulate.install_viewer` puts one copy in the board's `simulation/viewer/`
 and the Results box opens a page in it pointed at what to draw
@@ -195,7 +196,7 @@ location and layer once placed. At run time the plugin decodes the placed
 footprint into the feed point and its direction, which is all the runner takes:
 it severs the gap itself, on the simulation grid
 (`markers/feed_marker.py`, unit-tested off KiCad by `tests/test_feed_marker.py`).
-Full details: [dev_docs/feed-marker.md](../dev_docs/feed-marker.md).
+Full details: `docs/feed-marker.md` (maintainer's checkout).
 
 ## Antenna design wizards
 
@@ -262,8 +263,8 @@ shape the scan parameters describe *right now*, the one previewed inside the
 marker — so a geometry you already know you want can be placed with no scan
 behind it: same copper, dashes instead of verdicts, and a status line saying
 nothing was simulated. A finished scan is also written down beside its runs
-(`scan.json`), so reopening the plugin days later fills the candidates table
-again from disk — placing a different candidate never means paying for the
+(`pass.json`, in the scan's own stamped folder), so reopening the plugin days
+later fills the candidates table again from the newest one — placing a different candidate never means paying for the
 sweep twice, and the chooser and status line name the saved scan (and the area
 it was run in) so it is clear which board the numbers describe.
 
@@ -276,7 +277,7 @@ unit-tested off KiCad (`tests/test_geometry.py`, `tests/test_lmonopole.py`,
 `tests/test_designs.py`,
 `tests/test_area_marker.py`,
 `tests/test_wizard_scan.py`). Full details, including how to add a design:
-[dev_docs/antenna-wizard.md](../dev_docs/antenna-wizard.md).
+`docs/antenna-wizard.md` (maintainer's checkout).
 
 ## Materials
 
@@ -352,9 +353,8 @@ the file at once, and the other pages' forms do it on the next page switch
 ## About tab
 
 The last tab in the sidebar (a chat bubble, pinned to its foot) opens with a
-**Project links** box: the source repository
-([GitHub](https://github.com/admin-2026/kicad_ems_plugin_pub)) and the
-community chat ([Discord](https://discord.gg/XDY6EE5WA)). Both live in
+**Project links** box: the website and the source repository
+([GitHub](https://github.com/admin-2026/kicad_ems_plugin_pub)). They live in
 `antenna_plugin/emkit/links.py` (the list the section renders, the same relation
 `versions.py` has to the version table below it), and the GitHub one names the
 same repository as `update.github.REPO` — `tests/test_update.py` checks the
@@ -690,7 +690,7 @@ The project is two licences, because it is two pieces of software:
 The solver's licence covers **what the solver is used for**, not just who runs
 it: results may not feed a product, service or contract that is paid for.
 Personal, educational and research work is free; commercial use is a separate
-written agreement, asked for through the repository or the Discord in
+written agreement, asked for through the repository in
 `antenna_plugin/emkit/links.py`.
 
 Two consequences for anyone touching the build:

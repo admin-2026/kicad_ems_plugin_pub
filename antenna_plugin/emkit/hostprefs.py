@@ -1,7 +1,7 @@
 """Preferences about *this machine*, kept where the board cannot carry them.
 
 There is already a per-project answer to "what should the next run do": the
-saved form (``emkit.settings``), one ``settings.yaml`` per board, read by the
+saved form (``emkit.settings``), one settings file per board, read by the
 window and by the command line alike. This is the other kind of question --
 the ones whose answer belongs to the machine and not to the design:
 

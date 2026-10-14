@@ -40,14 +40,17 @@ class _Runner:
         self.fail = fail
         self.quiet = False  # writes the dumps, prints no markers at all
 
-    def __call__(self, exe, yaml_path, grid_only=False, on_line=None, **kwargs):
-        self.calls.append("grid" if grid_only else "solve")
+    def __call__(self, exe, yaml_path, mode="full", on_line=None, **kwargs):
+        self.calls.append({"full": "solve", "grid": "grid", "cells": "cells"}[mode])
         if self.fail:
             raise RuntimeError(self.fail)
         say = (lambda _text: None) if self.quiet else (on_line or (lambda _t: None))
+        if mode == "cells":  # its own dump, no grid -- and a line like the grid's
+            say(f"Wrote {self.run_dir / simulate.CELLSCAN_DUMP}")
+            return
         self._dump(simulate.GRID)
         say(f"Wrote {self.run_dir / simulate.DUMPS[simulate.GRID]}")
-        if grid_only:
+        if mode == "grid":
             return
         self._dump(simulate.REPORT)
         say(f"Wrote outputs to {self.run_dir}/")
@@ -114,9 +117,27 @@ def test_a_grid_only_run_stops_after_the_mesh():
     run_dir = _dir()
     session, stub = _session(run_dir)
     phases = []
-    runner.solve(session, EXE, run_dir, "s", grid_only=True, on_phase=phases.append)
+    runner.solve(session, EXE, run_dir, "s", mode="grid", on_phase=phases.append)
     assert stub.calls == ["grid"]
     assert phases == [runner.MESH]
+
+
+def test_a_cell_scan_archives_no_grid_even_one_left_in_the_folder():
+    # A grid an earlier run left in the folder is not this scan's.
+    run_dir = _dir()
+    (pathlib.Path(run_dir) / simulate.DUMPS[simulate.GRID]).write_text("x")
+    session, stub = _session(run_dir)
+    grids, phases = [], []
+    runner.solve(
+        session,
+        EXE,
+        run_dir,
+        "s",
+        mode="cells",
+        on_phase=phases.append,
+        on_grid=grids.append,
+    )
+    assert stub.calls == ["cells"] and grids == [] and phases == [runner.MESH]
 
 
 def test_a_cancel_raises_after_the_run():

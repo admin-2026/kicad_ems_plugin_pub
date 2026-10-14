@@ -20,6 +20,12 @@ lets the Dockerfile name fixed paths.
 ``remove`` is what makes Rebuild a rebuild: without it the engine is free to
 answer from its layer cache, which is exactly what somebody rebuilding a
 suspect image does not want.
+
+**A project's own recipe is the same build with two things changed**: a ``-f``
+pointing at the file beside the board, and a tag of that project's own
+(``sim.container.recipe``). Same staged context, same build arguments, same
+streaming -- which is the whole reason the copy the plugin writes can be a
+verbatim copy of the shipped recipe.
 """
 
 import shutil
@@ -28,7 +34,7 @@ import tempfile
 
 from .... import product
 from .. import hostos
-from . import cmd, enginepath, image
+from . import cmd, enginepath, image, recipe
 
 
 def _stream(argv, on_line=None):
@@ -62,43 +68,94 @@ def _stream(argv, on_line=None):
     return proc.returncode
 
 
-def build(on_line=None, engine="docker", version=None):
-    """Build this release's image. Answers whether it worked.
+def build(on_line=None, engine="docker", version=None, project=None):
+    """Build an image. Answers whether it worked.
 
-    Both tags are written: the release's, which is what an install asks for,
-    and ``latest``, which is what a person typing ``docker run`` by hand
-    reaches for.
+    With no *project* this is the install's own image, tagged twice: the
+    release's tag, which is what an install asks for, and ``latest``, which is
+    what a person typing ``docker run`` by hand reaches for.
+
+    With one, it is that project's: the recipe beside its board, the same
+    staged context, and a tag of its own. ``latest`` is not moved -- it names
+    the image this install builds for itself, and a board's private image is
+    not that.
     """
     context = tempfile.mkdtemp(prefix="emkit-image-")
     try:
         image.stage_context(context)
-        argv = cmd.build_argv(
-            image.tag(version),
-            context,
-            labels=image.labels(version),
-            engine=engine,
-        )
-        # The product's own name reaches the Dockerfile as a build argument:
-        # it is what the command-line shortcut inside the image is called, and
-        # a Dockerfile that spelled it would be one file per product.
-        argv = argv[:-1] + [
-            "--build-arg",
-            f"PRODUCT={product.NAME_KEY}",
-            "--build-arg",
-            f"VERSION={image.tag(version).split(':')[-1]}",
-            "-t",
-            image.latest(),
-            argv[-1],
-        ]
-        return _stream(argv, on_line) == 0
+        return _stream(build_argv(context, engine, version, project), on_line) == 0
     finally:
         shutil.rmtree(context, ignore_errors=True)
 
 
-def remove(engine="docker", version=None, on_line=None):
-    """Delete this release's image. Answers whether one was there to delete.
+def build_argv(context, engine="docker", version=None, project=None):
+    """The whole build command for *context*, project image or not.
+
+    Its own function because it is the one part of a build that can be asserted
+    without an engine: what ``-f`` it is given, what it is tagged, and what it
+    records about itself.
+    """
+    base = image.tag(version)
+    # The product's own name reaches the Dockerfile as a build argument: it is
+    # what the command-line shortcut inside the image is called, and a
+    # Dockerfile that spelled it would be one file per product.
+    args = [
+        "--build-arg",
+        f"PRODUCT={product.NAME_KEY}",
+        "--build-arg",
+        f"VERSION={base.split(':')[-1]}",
+    ]
+    if project is None:
+        argv = cmd.build_argv(
+            base, context, labels=image.labels(version), engine=engine
+        )
+        args += ["-t", image.latest()]
+    else:
+        found = recipe.find(project)
+        if found is None:
+            raise FileNotFoundError(f"{recipe.path(project)} is not there")
+        argv = cmd.build_argv(
+            image.project_tag(project),
+            context,
+            dockerfile=found,
+            labels=image.project_labels(recipe.digest(found), version),
+            engine=engine,
+        )
+        # What a small recipe builds on: `ARG BASE / FROM ${BASE}`. Passed by
+        # us so that the file names no version and stays right across upgrades.
+        args += ["--build-arg", f"BASE={base}"]
+    return argv[:-1] + args + [argv[-1]]
+
+
+def plan(status, project, force=False):
+    """Which images have to be built for *project*, in order: a list whose
+    entries are a project folder, or None for the install's own.
+
+    *status* is the last probe's answer (None when there has not been one).
+    Two entries when the project has a recipe and the image it is built *from*
+    is not ready -- "build the image this board runs in" is one job, and its
+    second half cannot start without the first. A state about the project's
+    own image (``recipe`` set on it) says the base is ready already.
+
+    Nothing when everything is ready, unless *force* -- a press of Build or
+    Rebuild, which always builds what this board runs in.
+    """
+    if status is not None and status.ready and not force:
+        return []
+    steps = []
+    if status is None or (status.recipe is None and not status.ready):
+        steps.append(None)
+    if recipe.find(project) is not None:
+        steps.append(project)
+    return steps or ([None] if force else [])
+
+
+def remove(engine="docker", version=None, on_line=None, project=None):
+    """Delete an image -- this release's, or *project*'s. Answers whether one
+    was there to delete.
 
     A missing image is not a failure: "make sure it is gone" is what the
     caller meant, and it is.
     """
-    return _stream(cmd.remove_argv(image.tag(version), engine), on_line) == 0
+    tag = image.project_tag(project) if project else image.tag(version)
+    return _stream(cmd.remove_argv(tag, engine), on_line) == 0

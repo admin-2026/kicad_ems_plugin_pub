@@ -14,7 +14,8 @@
 //   a scan manifest    one per run, beside its dump (js/runs.js paints them
 //                      on the switcher's rows)
 //   a run's own sidecar  beside the dump of a single run (js/dump.js loads it
-//                      into window.FDTD.meta; report.html shows the table)
+//                      into window.FDTD.meta; report.html and scattering.html
+//                      show the table, through `show`)
 (function () {
 'use strict';
 
@@ -46,5 +47,20 @@ function overall(meta) {
          `${vizEsc(meta.overall_glyph || '·')}</span>`;
 }
 
-window.FDTDVerdicts = {strip, table, overall};
+// The block a single-run page shows them in -- #verdicts, holding
+// #verdictline (the overall glyph and the target) and #verdicttable -- shown
+// and filled when the run was judged and left hidden when it was not, which is
+// the ordinary case. The target is the run's own text (an application's name,
+// a designed part and its frequency), so it goes in escaped rather than as
+// markup. Returns whether there was anything to show.
+function show(meta) {
+  if (!meta || !meta.props || !meta.props.length) return false;
+  document.getElementById('verdicts').style.display = '';
+  document.getElementById('verdictline').innerHTML =
+      overall(meta) + ' ' + vizEsc(meta.target || '');
+  document.getElementById('verdicttable').innerHTML = table(meta.props);
+  return true;
+}
+
+window.FDTDVerdicts = {strip, table, overall, show};
 })();

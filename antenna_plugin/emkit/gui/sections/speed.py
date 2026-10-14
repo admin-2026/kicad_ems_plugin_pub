@@ -1,6 +1,6 @@
-"""The Speed / accuracy section of the simulate view.
+"""The Speed / optimization section of the simulate view.
 
-One slider drives the six optimization toggles (which live in the Advanced
+One slider drives the five optimization toggles (which live in the Advanced
 section) along a fast->accurate preset sweep; editing a toggle by hand snaps
 this slider to "Custom", the same way Application<->frequency snap each other.
 
@@ -11,18 +11,21 @@ a preset, and ``preset_index()`` to report which preset the current toggles
 match (or None for a hand-made "Custom" combination). The provider is wired
 after both sections exist (set_optimizations), since the two reference each
 other.
+
+Mesh resolution is not one of the stops: it is the Cell size section under
+this one (cellslider.CellSizeSection).
 """
 
 import wx
 
 from ...options import SPEED_DEFAULT, SPEED_PRESETS
-from ..theme import HAIR, PAD
-from ..widgets import SLIDER_W, Slider, muted
+from ..theme import PAD
+from ..widgets import StepSlider
 from .base import Section
 
 
 class SpeedSection(Section):
-    _TITLE = "Speed / accuracy"
+    _TITLE = "Speed / optimization"
 
     def __init__(self, page, body, step=None):
         super().__init__(page, step)
@@ -40,28 +43,15 @@ class SpeedSection(Section):
     def _build(self, body):
         scroll = self.scroll
         box = self.box(self._TITLE)
-        self.slider = Slider(
+        self.slider = StepSlider(
             scroll,
-            value=SPEED_DEFAULT,
-            minValue=0,
-            maxValue=len(SPEED_PRESETS) - 1,
-            size=(SLIDER_W, -1),
-            style=wx.SL_HORIZONTAL | wx.SL_AUTOTICKS,
+            ("◀ Fastest (less accurate)", "Most accurate (more computation) ▶"),
+            SPEED_PRESETS,
+            SPEED_PRESETS[SPEED_DEFAULT],
         )
-        self.slider.bind_change(self._on_slider)
-        ends = wx.BoxSizer(wx.HORIZONTAL)
-        ends.Add(muted(wx.StaticText(scroll, label="◀ Fastest (less accurate)")), 0)
-        ends.AddStretchSpacer(1)
-        ends.Add(
-            muted(wx.StaticText(scroll, label="Most accurate (more computation) ▶")), 0
-        )
+        self.slider.bind_pick(self._on_pick)
         self._label = self.wrap_label(scroll)
-        # Slider + end labels share a non-stretching inner sizer, so the end
-        # labels line up under the fixed-width slider, not the window edges.
-        inner = wx.BoxSizer(wx.VERTICAL)
-        inner.Add(self.slider, 0, wx.EXPAND)
-        inner.Add(ends, 0, wx.EXPAND | wx.TOP, HAIR)
-        box.Add(inner, 0)
+        box.Add(self.slider.sizer, 0)
         box.Add(self._label, 0, wx.EXPAND | wx.TOP, PAD)
         self.add_to_body(body, box)
 
@@ -69,27 +59,22 @@ class SpeedSection(Section):
     def apply_default(self):
         """Sync the toggles to the default preset and caption the slider (the
         counterpart to the manual-edit handlers, run once at construction)."""
-        self.slider.SetValue(SPEED_DEFAULT)
-        self._opt.apply_preset(SPEED_PRESETS[SPEED_DEFAULT])
-        self._set_label(SPEED_DEFAULT)
+        self._on_pick(SPEED_PRESETS[SPEED_DEFAULT])
+        self.slider.show(SPEED_PRESETS[SPEED_DEFAULT])
 
-    def _on_slider(self, event=None):
-        idx = self.slider.GetValue()
-        self._opt.apply_preset(SPEED_PRESETS[idx])
-        self._set_label(idx)
+    def _on_pick(self, preset):
+        self._opt.apply_preset(preset)
+        self._set_text(preset.desc)
 
     def on_override(self, event=None):
         """A hand-toggled optimization snaps the slider to the matching preset,
         or to 'Custom' when the combination isn't one of the stops."""
         idx = self._opt.preset_index()
         if idx is not None:
-            self.slider.SetValue(idx)
-            self._set_label(idx)
+            self.slider.show(SPEED_PRESETS[idx])
+            self._set_text(SPEED_PRESETS[idx].desc)
         else:
             self._set_text("Custom — optimizations set by hand (Advanced).")
-
-    def _set_label(self, idx):
-        self._set_text(SPEED_PRESETS[idx].desc)
 
     def _set_text(self, text):
         """Caption the slider. The label wraps itself to the section width

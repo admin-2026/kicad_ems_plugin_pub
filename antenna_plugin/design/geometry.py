@@ -33,6 +33,7 @@ whole geometry stack stays unit-testable off KiCad (tests/test_geometry.py).
 import math
 from typing import NamedTuple
 
+from ..emkit.kicad import gerber
 from ..emkit.markers import markergeom
 
 # Copper drawn past the feed gap on the ground side, so the port's source
@@ -70,6 +71,12 @@ TRACK_GAP_MM = 0.25
 FOLD_TURNOUT_PITCHES = 0.2
 
 EDGES = ("bottom", "top", "left", "right")
+
+# The two of them that run up the page rather than across it. A design's
+# starter rectangle is measured (along the feed edge, in front of it), which is
+# a width and a height only while the feed is on one of the other two --
+# AntennaDesign.area_starter_mm swaps them for these.
+SIDE_EDGES = ("left", "right")
 
 # Inward unit vector per edge, KiCad frame (Y down: bottom = max Y).
 _INWARD = {"bottom": (0, -1), "top": (0, 1), "left": (1, 0), "right": (-1, 0)}
@@ -159,13 +166,13 @@ class Geometry(NamedTuple):
         return segments
 
     def feed_dict(self, rot_deg=0.0, pivot=(0.0, 0.0)):
-        """The feed for ``config.write_yaml`` (``params['feed']``): the port
-        point on the area edge and the direction vector toward the antenna,
-        handed to the shared markergeom.explicit_feed builder.
-        ``rot_deg``/``pivot`` place a candidate solved in a rotated area
-        marker's derotated frame back onto the board (identity when the marker
-        sits on-grid). KiCad -> gerber: negate Y on the point and the
-        direction."""
+        """The feed for ``config.write_yaml`` (an entry of
+        ``params['ports']``): the port point on the area edge and the direction
+        vector toward the antenna, handed to the shared
+        markergeom.explicit_feed builder. ``rot_deg``/``pivot`` place a
+        candidate solved in a rotated area marker's derotated frame back onto
+        the board (identity when the marker sits on-grid). KiCad -> gerber:
+        negate Y on the point and the direction."""
         (fx, fy) = markergeom.rotate_pt(self.feed, rot_deg, pivot)
         (ix, iy) = markergeom.rotate_pt(self.inward, rot_deg)
         return markergeom.explicit_feed(fx, -fy, ix, -iy)
@@ -584,29 +591,7 @@ def candidate_polys(rects_kicad, rot_deg=0.0, pivot=(0.0, 0.0)):
 
 def splice_copper(gerber_text, polys_kicad, label="antenna"):
     """Splice the candidate copper into a plotted copper gerber: the KiCad-mm
-    corner polygons (see candidate_polys) become dark G36 regions (Y negated
-    into the gerber frame) inserted before the closing M02. The 4.6/mm
-    coordinate format is asserted -- it is what KiCad plots and what the
-    region coordinates are written in."""
-    if "%FSLAX46Y46*%" not in gerber_text or "%MOMM*%" not in gerber_text:
-        raise RuntimeError(
-            "unexpected copper gerber coordinate format (want 4.6 mm, as "
-            "KiCad plots); cannot splice the antenna candidate"
-        )
-    idx = gerber_text.rfind("M02*")
-    if idx < 0:
-        raise RuntimeError("copper gerber has no M02* end-of-file marker")
-    lines = [f"G04 antenna_plugin: {label} candidate copper*", "%LPD*%"]
-    for poly in polys_kicad:
-        lines.extend(_region_lines([(x, -y) for (x, y) in poly]))
-    return gerber_text[:idx] + "\n".join(lines) + "\n" + gerber_text[idx:]
-
-
-def _region_lines(poly_gerber):
-    """One closed G36/G37 polygon region (coordinates in gerber 4.6 mm
-    ints)."""
-    pts = [(int(round(x * 1e6)), int(round(y * 1e6))) for x, y in poly_gerber]
-    lines = ["G36*", f"X{pts[0][0]}Y{pts[0][1]}D02*", "G01*"]
-    lines += [f"X{x}Y{y}D01*" for x, y in pts[1:] + pts[:1]]
-    lines.append("G37*")
-    return lines
+    corner polygons (see candidate_polys) become dark regions in a copy of the
+    board's own plot, which is how a scan simulates a shape that is not on the
+    board (``emkit.kicad.gerber``, shared with the other product's sweep)."""
+    return gerber.splice_regions(gerber_text, polys_kicad, f"antenna_plugin: {label}")

@@ -5,7 +5,7 @@
 Two frontends over one plugin, not two products. What the window does by
 reading widgets when a button is pressed, this does by reading a saved form
 when a verb is called, and both reach the solver through the same modules in
-``sim/``. See docs/cli-for-llm.md for why this is a command line rather than a
+``sim/``. See pub_docs/cli-for-llm.md for why this is a command line rather than a
 socket, and execution_plan/cli-simulation-lifecycle.md for what is built so
 far.
 
@@ -38,6 +38,7 @@ block does.
 
 **Which board.** A path, loaded here (``pcbnew.LoadBoard``) -- never the board
 a running pcbnew has open, because the Python API offers no handle on one.
-That also makes every verb in this slice read-only by construction: nothing
-here saves a board.
+So a board is never edited under KiCad's feet: the few verbs that save one
+(``verbs.board_writers``) refuse a board KiCad has open
+(``kicad.save_board``).
 """

@@ -23,6 +23,7 @@ from bare_package import load  # noqa: E402
 from helppage import assert_guide_loads  # noqa: E402
 
 ac = load("markers.area_checks")
+coppermap = load("emkit.markers.coppermap")
 markergeom = load("emkit.markers.markergeom")
 simulate = load("emkit.sim.simulate")
 
@@ -457,12 +458,19 @@ def test_copper_drawn_as_a_graphic_is_detected():
     # the area rectangle overlaps it.
     board = _FakeBoard([_FakeShape(layer=31, x0=5, y0=5, x1=35, y1=25)])
     clip = (-100, -100, 100, 100)
-    shapes = _with_fake_pcbnew(lambda: list(ac._copper_shapes(board, 31, clip)))
+    shapes = _with_fake_pcbnew(
+        lambda: list(coppermap.copper_shapes(board, 31, clip, ac.OWN_DRAWINGS))
+    )
     assert shapes and shapes[0][0] == "poly"
     area = (10.0, 10.0, 30.0, 20.0)
     assert any(ac._shape_hits_rect(s, area) for s in shapes)
     # A shape on another layer is ignored.
-    assert _with_fake_pcbnew(lambda: list(ac._copper_shapes(board, 0, clip))) == []
+    assert (
+        _with_fake_pcbnew(
+            lambda: list(coppermap.copper_shapes(board, 0, clip, ac.OWN_DRAWINGS))
+        )
+        == []
+    )
 
 
 def test_copper_inside_a_footprint_is_detected():
@@ -481,7 +489,9 @@ def test_copper_inside_a_footprint_is_detected():
         ],
     )
     clip = (-100, -100, 100, 100)
-    shapes = _with_fake_pcbnew(lambda: list(ac._copper_shapes(board, 0, clip)))
+    shapes = _with_fake_pcbnew(
+        lambda: list(coppermap.copper_shapes(board, 0, clip, ac.OWN_DRAWINGS))
+    )
     # The reference text alongside it has no GetShape and is skipped.
     assert len(shapes) == 1 and shapes[0][0] == "poly"
     assert any(ac._shape_hits_rect(s, (10.0, 10.0, 30.0, 20.0)) for s in shapes)
@@ -494,7 +504,9 @@ def test_copper_inside_a_footprint_is_detected():
     for name in (area_marker.MARKER_NAME, preview.PREVIEW_NAME):
         own = _FakeBoard([], [_FakeFootprint(name, [_FakeShape(0, 5, 5, 35, 25)])])
         walk = _with_fake_pcbnew(
-            lambda board=own: list(ac._copper_shapes(board, 0, clip))
+            lambda board=own: list(
+                coppermap.copper_shapes(board, 0, clip, ac.OWN_DRAWINGS)
+            )
         )
         assert walk == []
 
@@ -511,7 +523,9 @@ def test_a_pad_is_read_as_its_outline_not_its_bounding_box():
         [_FakeFootprint("Meandered_IFA_2G45_26p4mm", pads=[_FakePad(0, [ell], box)])],
     )
     clip = (-100, -100, 100, 100)
-    shapes = _with_fake_pcbnew(lambda: list(ac._copper_shapes(board, 0, clip)))
+    shapes = _with_fake_pcbnew(
+        lambda: list(coppermap.copper_shapes(board, 0, clip, ac.OWN_DRAWINGS))
+    )
     assert len(shapes) == 1 and shapes[0][0] == "poly"
     # Inside the bounding box, but in the L's empty corner: not copper.
     assert not any(ac._shape_hits_rect(s, (20.0, 10.0, 30.0, 20.0)) for s in shapes)
@@ -521,21 +535,23 @@ def test_a_pad_is_read_as_its_outline_not_its_bounding_box():
     # A build whose GetEffectivePolygon binding does not answer still sees the
     # pad, as the box it can get.
     boxed = _FakeBoard([], [_FakeFootprint("X", pads=[_FakeBoxOnlyPad(0, [ell], box)])])
-    shapes = _with_fake_pcbnew(lambda: list(ac._copper_shapes(boxed, 0, clip)))
+    shapes = _with_fake_pcbnew(
+        lambda: list(coppermap.copper_shapes(boxed, 0, clip, ac.OWN_DRAWINGS))
+    )
     assert len(shapes) == 1
     assert any(ac._shape_hits_rect(s, (20.0, 10.0, 30.0, 20.0)) for s in shapes)
 
 
 def test_pcb_shape_rectangle_and_segment_decode():
     def run():
-        kinds = ac._shape_kind_ids()
+        kinds = coppermap.shape_kind_ids()
         tom = _FAKE_PCBNEW.ToMM
 
         def mm(pt):
             return (tom(int(pt.x)), tom(int(pt.y)))
 
         rect = _FakeShape(0, 1, 2, 9, 8)
-        geoms = list(ac._pcb_shape_geoms(rect, kinds, mm, tom))
+        geoms = list(coppermap.pcb_shape_geoms(rect, kinds, mm, tom))
         assert geoms == [("poly", [(1.0, 2.0), (9.0, 2.0), (9.0, 8.0), (1.0, 8.0)])]
 
     _with_fake_pcbnew(run)
@@ -550,6 +566,73 @@ _FRAME = {
     "rot_deg": 0.0,
     "pivot": (10.0, 5.0),
 }
+
+
+def _aim(frame, at, direction):
+    """Check 7 with the placed port marker stood in for: ``at`` and
+    ``direction`` are given in KiCad's own frame (mm, Y down), which is what a
+    reader of the board has, and the stand-in negates Y on the way out because
+    ``find_markers`` answers in the runner's gerber frame."""
+    feed_marker = load("emkit.markers.feed_marker")
+    kept = feed_marker.find_markers
+    feed_marker.find_markers = lambda _board: [
+        {
+            "x_mm": at[0],
+            "y_mm": -at[1],
+            "width_mm": 1.0,
+            "dir_x": direction[0],
+            "dir_y": -direction[1],
+        }
+    ]
+    try:
+        return ac._aim_problems(object(), frame)
+    finally:
+        feed_marker.find_markers = kept
+
+
+def test_a_port_on_the_feed_edge_pointing_in_is_no_warning():
+    # _FRAME's feed edge is "bottom" -- max Y, at y=10 -- so straight in is -Y.
+    assert _aim(_FRAME, (10.0, 10.0), (0.0, -1.0)) == []
+    # The slack is for a hand-placed marker: half a millimetre off the edge and
+    # three degrees off straight-in are still that marker aimed.
+    assert _aim(_FRAME, (10.0, 10.5), (0.05, -1.0)) == []
+
+
+def test_a_port_off_the_feed_edge_says_how_far_off_it_is():
+    (problem,) = _aim(_FRAME, (10.0, 13.0), (0.0, -1.0))
+    assert problem.id == "area-feed-aim" and problem.severity == "warn"
+    assert "3.00 mm off" in problem.message and "bottom" in problem.message
+    # Past the end of the edge counts too -- the distance is to the edge
+    # itself, not to the line it lies on.
+    assert _aim(_FRAME, (25.0, 10.0), (0.0, -1.0))
+
+
+def test_a_port_aimed_across_the_area_says_how_far_round_it_is():
+    # The reported bug, in one assertion: the arrow 40 degrees off straight in.
+    # It is still *roughly* inward, which is why nothing downstream caught it --
+    # the run just rotated the whole board onto it.
+    (problem,) = _aim(_FRAME, (10.0, 10.0), (0.643, -0.766))
+    assert problem.id == "area-feed-aim"
+    assert "40.0° away" in problem.message
+    # ...and pointing back out of the area is the same warning, louder.
+    assert "180.0° away" in _aim(_FRAME, (10.0, 10.0), (0.0, 1.0))[0].message
+
+
+def test_the_aim_is_judged_in_the_markers_own_frame():
+    # A rotated area marker is the normal case (the run re-aligns the board),
+    # so a port turned *with* it is aimed correctly and must stay quiet -- while
+    # one left on the grid is now 30 degrees out.
+    turned = dict(_FRAME, rot_deg=30.0)
+    edge = markergeom.rotate_pt((10.0, 10.0), 30.0, _FRAME["pivot"])
+    assert _aim(turned, edge, markergeom.rotate_pt((0.0, -1.0), 30.0)) == []
+    assert "30.0° away" in _aim(turned, edge, (0.0, -1.0))[0].message
+
+
+def test_a_board_with_no_area_marker_is_not_asked_about_its_port():
+    # The `port` verb's whole case: copper drawn by hand, driven where the user
+    # said. With no area there is nothing for the marker to line up with.
+    board = _FakeBoard([])
+    assert _with_fake_pcbnew(lambda: ac.feed_aim_problems(board)) == []
 
 
 def test_antenna_overlap_warns_on_feed_layer_metal_under_the_antenna():
@@ -686,7 +769,8 @@ def test_stacked_copper_forgives_a_pour_at_the_area_edge():
         ),
     ):
         ctx = ac.CheckContext(_FakeBoard([pour]), _FRAME, "F_Cu", 0)
-        assert _with_fake_pcbnew(lambda: ac._stacked_copper_problems(ctx)) == [], pour
+        found = _with_fake_pcbnew(lambda c=ctx: ac._stacked_copper_problems(c))
+        assert found == [], pour
     # A pour reaching measurably deeper is still the warning's case.
     deep = _FakeShape(layer=31, x0=-10, y0=-10, x1=30, y1=5.0)
     ctx = ac.CheckContext(_FakeBoard([deep]), _FRAME, "F_Cu", 0)
@@ -695,7 +779,7 @@ def test_stacked_copper_forgives_a_pour_at_the_area_edge():
 
 # --------------------------------------------------------------------------- #
 # The reference plane (what it does to checks 4 and 5 -- its absence is not
-# checked: see dev_docs/area-checks.md, check 6)
+# checked: see docs/area-checks.md, check 6)
 # --------------------------------------------------------------------------- #
 _GROUND = ("B_Cu", 31)
 _PLANE = _FakeShape(layer=31, x0=-5, y0=-5, x1=25, y1=15)  # a pour under it all
@@ -760,6 +844,10 @@ def test_the_registry_runs_every_board_only_check():
     # the caller (a started pass, or the footprint being placed), not from the
     # board, so it runs through antenna_problems instead.
     assert ac.CHECKS == (ac._feed_axis_problems, ac._stacked_copper_problems)
+    # Nor is check 7: it judges the *port* marker, which this page's scan never
+    # reads (the marker is placed with the footprint, afterwards), so it runs
+    # through feed_aim_problems for the run's pre-flight and says nothing here.
+    assert ac._aim_problems not in ac.CHECKS
     assert ac._antenna_overlap_problems not in ac.CHECKS
     # No area marker on the board: area_problems reports nothing (the area
     # section itself surfaces the missing marker).
@@ -785,6 +873,7 @@ def test_each_area_check_id_ships_a_self_contained_help_page():
         ("area-feed-open", "Feed edge has no ground"),
         ("area-radiating-shielded", "Radiating edge is shielded"),
         ("area-stacked-copper", "Copper stacked over the area"),
+        ("area-feed-aim", "Port marker does not match the area"),
     ):
         # The shared rule for every bundled guide lives in tests/helppage.py.
         assert_guide_loads(simulate.Problem(pid, "warn", "msg", title=title))

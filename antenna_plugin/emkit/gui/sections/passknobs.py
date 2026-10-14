@@ -3,8 +3,9 @@
 A run (sections.run) and a sweep both hand the solver two decisions that are
 about the pass rather than about the board being designed:
 
-    Simulation time      how long to step for -- Auto (ring-down) until the
-                         feed port has rung down, or a fixed number of ns
+    Simulation time      how long to step for -- Auto until the ports have
+                         rung down (a pulse) or are steady (a continuous
+                         wave), or a fixed number of ns
     Ground/source        Auto: whether the solver may find and attach the
                          board's ground (or source) reference itself
 
@@ -60,10 +61,14 @@ class SimTimeRow:
         self.auto.Bind(wx.EVT_CHECKBOX, self.sync)
         set_tip(
             self.auto,
-            "Solve until the feed port has rung down, however long that "
-            "takes; uncheck to stop after a fixed number of nanoseconds",
+            "Solve until the ports have rung down (a pulse) or are steady (a "
+            "continuous wave), however long that takes; uncheck to stop after "
+            "a fixed number of nanoseconds",
         )
         self.value = wx.TextCtrl(parent, value="", size=(70, -1))
+        # Named for the settings keys they are (gui.names).
+        self.auto.SetName("time_auto")
+        self.value.SetName("time")
         enable(self.value, False)
         # "ns" suffix, shown only when Auto is unchecked (a value is typed).
         self.unit = muted(wx.StaticText(parent, label="ns"))
@@ -74,9 +79,17 @@ class SimTimeRow:
         self.controls.Add(self.value, 0, wx.ALIGN_CENTER_VERTICAL | wx.LEFT, ROW)
         self.controls.Add(self.unit, 0, wx.ALIGN_CENTER_VERTICAL | wx.LEFT, HAIR)
 
+    def set_auto_label(self, text):
+        """Say what Auto waits for -- the ring-down of a pulse, the steady
+        state of a continuous wave (the run page's Excitation picks it)."""
+        if self.auto.GetLabel() != text:
+            self.auto.SetLabel(text)
+            if self._relayout is not None:
+                self._relayout()
+
     # --- form sync ------------------------------------------------------------
     def sync(self, event=None):
-        """Auto ring-down checked: grey out the ns field (time_ns -> 0) and hide
+        """Auto checked: grey out the ns field (time_ns -> 0) and hide
         its unit; unchecked reveals the field and its 'ns' suffix."""
         active = not self.auto.GetValue()
         enable(self.value, active)
@@ -114,7 +127,7 @@ class AutoGroundRow:
     pane's Auto ground/source radius, beside that check: the bound belongs with
     the numbers, the switch with the button that runs it.
 
-    Independent of the Speed/accuracy slider -- it changes what is simulated,
+    Independent of the Speed / optimization slider -- it changes what is simulated,
     not how finely -- so it is not bound to ``speed.on_override`` and never
     snaps the slider to "Custom"."""
 
@@ -123,6 +136,7 @@ class AutoGroundRow:
 
     def __init__(self, parent):
         self.check = wx.CheckBox(parent, label=self.CHECK_LABEL)
+        self.check.SetName("auto_ground")  # its settings key (gui.names)
         self.check.SetValue(True)
         set_tip(
             self.check,

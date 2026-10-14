@@ -25,21 +25,32 @@ there breaks more than it fixes.
 
 import os
 import time
+import uuid
 
 from .. import builds
 from . import cmd
 
-# What a run's container is called: the product, the word, and the stamp that
-# already names the run's own results folder. Unique per run because two may be
-# in flight at once (a run and a designer's scan), and *guessable* on purpose --
-# a person looking at `docker ps` should be able to tell which of their runs is
-# which without consulting anything.
+# What a run's container is called: the product, the word, the time, and a
+# token that makes it this run's. Readable on purpose -- a person looking at
+# `docker ps` should be able to tell which of their runs is which without
+# consulting anything.
 NAME_PREFIX = "run"
 
 
-def container_name(product_key, stamp=None):
-    """A name for one run's container."""
-    return f"{product_key}-{NAME_PREFIX}-{stamp or time.strftime('%Y%m%d-%H%M%S')}"
+def container_name(product_key):
+    """A name for one run's container, held by no other.
+
+    The engine refuses a name it already has, so this has to be unique among
+    the runs *in flight on this machine*, not merely tidy. Several may be:
+    the window's run beside a designer's scan, or two shells on one board,
+    which is now an ordinary thing to do (docs/parallel-runs.md). The time
+    alone is a second wide and two runs started together collided in it -- the
+    second one died on `docker run` rather than solving -- so a short random
+    token goes on the end and settles it without anything having to be
+    counted or looked up.
+    """
+    when = time.strftime("%Y%m%d-%H%M%S")
+    return f"{product_key}-{NAME_PREFIX}-{when}-{uuid.uuid4().hex[:6]}"
 
 
 def user_argument(name=None):

@@ -90,6 +90,24 @@ def kicad_version():
         return UNKNOWN
 
 
+def kicad_warning():
+    """The advisory for a KiCad older than the one this plugin is written
+    against (``kicad.version.kicad_version_warning``), or ``""``.
+
+    Here rather than called directly by its readers because it is the one thing
+    on this page that is a *comparison* of two rows -- and because it has to be
+    as best-effort as they are: it asks pcbnew for a version string, and a
+    host that answers that oddly must not be able to keep the About page from
+    opening or the ``versions`` verb from printing.
+    """
+    try:
+        from .kicad.version import kicad_version_warning
+
+        return kicad_version_warning() or ""
+    except Exception:
+        return ""
+
+
 def supported_kicad_version():
     """The oldest KiCad the plugin is written against (kicad.version). Older
     hosts run, with a warning -- so this is a fact, not a gate."""

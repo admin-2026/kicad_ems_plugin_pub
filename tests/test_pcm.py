@@ -302,6 +302,91 @@ def test_the_identifier_survives_kicads_rename(tmp_path, monkeypatch):
 
 
 # --------------------------------------------------------------------------- #
+# the repository: the same package, installed from a URL
+# --------------------------------------------------------------------------- #
+def _published(tmp_path, monkeypatch, wanted=None):
+    """A full `make package`: the archive and, beside it, the three files that
+    make the published dist/ a PCM repository."""
+    binaries = tmp_path / "binaries"
+    solver_bytes.populate(binaries, STEM, builds.BUILDS)
+    monkeypatch.setattr(install, "BINARIES_DIR", binaries)
+    monkeypatch.setattr(packager, "PROJECT_ROOT", tmp_path)
+
+    out_dir = tmp_path / "dist"
+    archive = packager.build_pcm(EVERY if wanted is None else list(wanted), out_dir)
+    return out_dir, archive
+
+
+def _json(path):
+    return json.loads(path.read_text(encoding="utf-8"))
+
+
+def test_the_index_names_the_two_files_beside_it(tmp_path, monkeypatch):
+    # KiCad fetches repository.json, then the two URLs in it, and refuses a
+    # file whose sha256 is not the one stated. All three are published out of
+    # the same directory, so a URL that pointed elsewhere -- or a hash taken
+    # before the file was written -- is a repository that adds but never lists.
+    out_dir, _ = _published(tmp_path, monkeypatch)
+    index = _json(out_dir / pcm.REPOSITORY_NAME)
+
+    parts = (("packages", pcm.PACKAGES_NAME), ("resources", pcm.RESOURCES_NAME))
+    for key, name in parts:
+        entry = index[key]
+        assert entry["url"] == pcm.published_url(name)
+        assert entry["sha256"] == pcm.sha256(out_dir / name)
+        assert entry["update_timestamp"] > 0
+        assert re.match(r"^\d{4}-\d\d-\d\d \d\d:\d\d:\d\d$", entry["update_time_utc"])
+
+    assert index["maintainer"]["contact"]["web"] == pcm.project_url()
+
+
+def test_the_listing_is_the_archives_own_metadata_plus_the_download(
+    tmp_path, monkeypatch
+):
+    # The two copies of a package's metadata -- the one inside the archive and
+    # the one a repository lists -- differ in exactly the keys that only make
+    # sense outside it. Anything else drifting means PCM shows one thing and
+    # installs another.
+    out_dir, archive = _published(tmp_path, monkeypatch)
+    listing = _json(out_dir / pcm.PACKAGES_NAME)
+    assert len(listing["packages"]) == 1
+    package = listing["packages"][0]
+
+    with zipfile.ZipFile(archive) as opened:
+        inside = json.loads(opened.read("metadata.json"))
+    assert {k: v for k, v in package.items() if k != "versions"} == {
+        k: v for k, v in inside.items() if k not in ("versions", "$schema")
+    }
+
+    version = package["versions"][0]
+    added = {"download_url", "download_sha256", "download_size", "install_size"}
+    assert set(version) - set(inside["versions"][0]) == added
+    assert version["download_url"] == pcm.published_url(archive.name)
+    assert version["download_sha256"] == pcm.sha256(archive)
+    assert version["download_size"] == archive.stat().st_size
+    assert version["install_size"] > version["download_size"]
+
+
+def test_the_icon_travels_under_the_package_identifier(tmp_path, monkeypatch):
+    # The only thing tying an icon in resources.zip to a package is the
+    # directory it sits in.
+    out_dir, _ = _published(tmp_path, monkeypatch)
+    with zipfile.ZipFile(out_dir / pcm.RESOURCES_NAME) as resources:
+        assert resources.namelist() == [f"{pcm.PRODUCT.PCM_ID}/icon.png"]
+        assert resources.read(f"{pcm.PRODUCT.PCM_ID}/icon.png") == (
+            pcm.ICON_SOURCE.read_bytes()
+        )
+
+
+def test_a_narrowed_package_publishes_no_index(tmp_path, monkeypatch):
+    # An index offers one package to everyone who added the URL. A package
+    # built on a checkout that had only one machine's solver is not that, so
+    # it lands in dist/ without claiming to be the release.
+    out_dir, _ = _published(tmp_path, monkeypatch, [WINDOWS])
+    assert not (out_dir / pcm.REPOSITORY_NAME).exists()
+
+
+# --------------------------------------------------------------------------- #
 # the invariant the rename depends on
 # --------------------------------------------------------------------------- #
 def _self_imports(path):

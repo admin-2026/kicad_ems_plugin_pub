@@ -11,13 +11,15 @@ keeps its own tables beside its code and hands them over through ``runjob``.
 
 from typing import NamedTuple
 
+from . import airfaces
 from .cellsize import knobs as cellsize
 
 
 class SpeedPreset(NamedTuple):
     """One stop of the speed/accuracy slider: a caption spelling out the
-    actual settings, and the state of the six optimization toggles (which
-    live in the Advanced pane)."""
+    actual settings, and the state of the five optimization toggles (which
+    live in the Advanced pane). Mesh resolution is not one of them: the cell
+    size has a slider of its own (gui.sections.cellslider)."""
 
     desc: str
     coarse_air: bool
@@ -25,7 +27,6 @@ class SpeedPreset(NamedTuple):
     boundary: str  # "pml" | "mur"
     conformal: bool
     adaptive: bool  # distance-banded copper mesh
-    copper_cells: int  # cells across the driven copper, 1 or 2
 
     @property
     def toggles(self):
@@ -35,17 +36,16 @@ class SpeedPreset(NamedTuple):
             self.boundary,
             self.conformal,
             self.adaptive,
-            self.copper_cells,
         )
 
 
 # One monotonic fastest->most-accurate sweep. Each stop is captioned with its
 # actual settings rather than a named tier, so there is nothing to keep in
 # sync with the toggle list below. Each accuracy step turns one more knob
-# toward its expensive setting -- first the driven-copper mesh (1 -> 2 cells),
-# then conformal metal, then drop the adaptive distance-banded mesh, then CPML
-# over Mur, then the uniform air mesh (coarse air off), and finally feature
-# refinement, reserved for the top stop alone.
+# toward its expensive setting -- first conformal metal, then drop the
+# adaptive distance-banded mesh, then CPML over Mur, then the uniform air mesh
+# (coarse air off), and finally feature refinement, reserved for the top stop
+# alone.
 #
 # Both knobs that come before the boundary are there for the same reason:
 # what they buy is worth more than the drop from Mur's ~1e-2 reflection to
@@ -57,81 +57,61 @@ class SpeedPreset(NamedTuple):
 # cheapest boundary an otherwise-honest mesh can sit in, and the one to reach
 # for when the geometry (not the truncation) is what is under test.
 #
-# The three fastest stops enable adaptive rastering: it coarsens copper far
+# The two fastest stops enable adaptive rastering: it coarsens copper far
 # from the feed for a quick look at a large board -- fewer cells, hence the
 # fast end -- at the cost of accuracy on that outer copper (config.py picks the
-# band reach adaptive_n). The very fastest stop also drops copper_cells to 1
-# (one cell across the driven copper instead of the default 2), coarsening the
-# auto cell size further still.
+# band reach adaptive_n).
+#
+# None of the stops moves the cell size: that is the Cell size slider under
+# this one (gui.sections.cellslider), fed by the solver's --cell-scan.
 SPEED_PRESETS = [
     SpeedPreset(
-        "Adaptive mesh · Mur ABC · no refinement · no conformal · "
-        "coarse air · 1 cell across driven copper",
+        "Adaptive mesh · Mur ABC · no refinement · no conformal · coarse air",
         True,
         False,
         "mur",
         False,
         True,
-        1,
     ),
     SpeedPreset(
-        "Adaptive mesh · Mur ABC · no refinement · no conformal · "
-        "coarse air · 2 cells across driven copper",
-        True,
-        False,
-        "mur",
-        False,
-        True,
-        2,
-    ),
-    SpeedPreset(
-        "Adaptive mesh · Mur ABC · no refinement · conformal · "
-        "coarse air · 2 cells across driven copper",
+        "Adaptive mesh · Mur ABC · no refinement · conformal · coarse air",
         True,
         False,
         "mur",
         True,
         True,
-        2,
     ),
     SpeedPreset(
-        "Mur ABC · no refinement · conformal · coarse air · "
-        "2 cells across driven copper",
+        "Mur ABC · no refinement · conformal · coarse air",
         True,
         False,
         "mur",
         True,
         False,
-        2,
     ),
     SpeedPreset(
-        "CPML · no refinement · conformal · coarse air · 2 cells across driven copper",
+        "CPML · no refinement · conformal · coarse air",
         True,
         False,
         "pml",
         True,
         False,
-        2,
     ),
     SpeedPreset(
-        "CPML · no refinement · conformal · uniform air mesh · "
-        "2 cells across driven copper",
+        "CPML · no refinement · conformal · uniform air mesh",
         False,
         False,
         "pml",
         True,
         False,
-        2,
     ),
     SpeedPreset(
-        "CPML · feature refinement · conformal · uniform air "
-        "mesh · 2 cells across driven copper",
+        "CPML · feature refinement · conformal · uniform air mesh",
         False,
         True,
         "pml",
         True,
         False,
-        2,
     ),
 ]
 # The cheapest stop whose copper is meshed at full resolution: conformal metal
@@ -142,7 +122,7 @@ SPEED_PRESETS = [
 # opening bid: a first run is judged on whether the shape resonates where it
 # should, which the coarsened outer copper moves and Mur's ~1e-2 reflection
 # (against CPML's ~1e-4) does not. One notch up is the same mesh in CPML.
-SPEED_DEFAULT = 3  # conformal + Mur, coarse air, 2 copper cells, no adaptive mesh
+SPEED_DEFAULT = 2  # conformal + Mur, coarse air, no adaptive mesh
 
 
 class AdvGroup(NamedTuple):
@@ -156,8 +136,9 @@ class AdvGroup(NamedTuple):
     A group may have no fields of its own (Materials, Optimizations, Markers):
     it is then only a title, and the widgets in that box are pickers,
     checkboxes or a whole sub-panel that gui.sections.advanced builds. It may
-    also have fields it does not draw the usual way (Cell size, whose pair is
-    laid out as a range by the cellsize package): the rows are still here, so
+    also have fields it does not draw the usual way (Cell size, whose field is
+    the Cell size slider's box, under Speed / optimization; the air faces, a grid by
+    the airfaces package): the rows are still here, so
     the flat ADV_FIELDS list -- what the pane reads back and what it saves --
     covers every field on the pane wherever it was drawn."""
 
@@ -179,24 +160,26 @@ ADV_GROUPS = {
     # its own), the metal model they are meshed with and the tick that says
     # whether the mask is simulated at all -- no numeric fields.
     "materials": AdvGroup("Materials"),
-    # The optimization toggles the Speed/accuracy slider drives, plus the
+    # The optimization toggles the Speed / optimization slider drives, plus the
     # cells-across-driven-copper divisor. All widgets, no fields.
     "optimizations": AdvGroup("Optimizations"),
-    # The base cell's range -- where a run starts and how coarse it may end up.
-    # A box of its own because the two knobs are one control: neither reads
-    # correctly without the other beside it, and the sentence they add up to is
-    # live (the cellsize package owns the fields, the rules and that caption;
-    # this is only where the pane learns the group exists).
-    "cell": AdvGroup(cellsize.TITLE, cellsize.FIELDS),
+    # The base cell. Drawn by the Cell size slider under Speed / optimization, beside
+    # its Auto tick (gui.sections.cellslider) -- no box on the pane -- and
+    # still here, so the field is saved, restored and read back with the rest.
+    "cell": AdvGroup("Cell size", (cellsize.CELL_FIELD,)),
     "mesh": AdvGroup(
         "Mesh",
         (
+            # A ceiling on the base cell: it refines the Auto cell, and bounds
+            # how far a budget re-mesh may coarsen a pinned one (the tick
+            # beside it). Here rather than by the slider because both of
+            # those are expert settings of the mesh, not the cell you pick.
+            cellsize.CELL_MAX_FIELD,
             # A ceiling, not the cell: each dielectric slab is sized from its
             # own thickness and permittivity, so 0 leaves every one of them
             # alone and a value only bounds the coarsest from above.
             ("substrate_cell_mm", "Substrate cell ceiling (mm)", "0 = none"),
             ("mesh_ratio", "Mesh grading ratio", "0 = 1.5"),
-            ("margin_mm", "Air margin (mm)", "0 = auto"),
             ("air_cell_mm", "Coarse-air cell (mm)", "0 = auto"),
             ("pml_cells", "PML cells", "0 = 10"),
             # The lattice's memory ceiling: the solver prices the mesh before
@@ -208,6 +191,10 @@ ADV_GROUPS = {
             ("mesh_budget_gb", "Mesh memory budget (GB)", "0 = auto (75% RAM)"),
         ),
     ),
+    # The air between the board and the absorbing boundary: the margin every
+    # face takes, and the faces that override it (the airfaces package owns
+    # both rows and the box; a blank face is margin_mm, not 0).
+    "air": AdvGroup(airfaces.TITLE, airfaces.FIELDS),
     # Everything that subdivides cells across a feature. The master switch is
     # the Optimizations box's "Skip in-plane feature refinement" (refine_xy),
     # which the speed slider drives; these grade what it does.
@@ -221,7 +208,7 @@ ADV_GROUPS = {
             # takes effect with refine_xy on -- see config.write_yaml.
             ("refine_n", "Feature subdivision N", "3..5, blank = 3"),
             # Adaptive band reach in wavelengths; only used when a speed stop
-            # that turns adaptive rastering on is active (the three fastest);
+            # that turns adaptive rastering on is active (the two fastest);
             # ignored otherwise, see config.write_yaml.
             ("adaptive_n", "Fine-mesh radius (λ)", "0.25 (adaptive stops)"),
         ),
@@ -268,4 +255,59 @@ ADV_GROUPS = {
 
 # Every Advanced field, flat and in pane order: what the pane parses and what
 # formparams reads out of a saved form (the grouping is a layout fact).
+#
+# The tables above are the *whole* pane. What a given install actually draws
+# and reads is ``adv_groups()`` / ``adv_fields()`` below, which drop the knobs
+# that flow's own form already owns.
 ADV_FIELDS = [field for group in ADV_GROUPS.values() for field in group.fields]
+
+
+def form_owns():
+    """``{config key: form key}`` for the knobs this flow states on its **own**
+    form, and which the shared Advanced pane must therefore not ask for a
+    second time.
+
+    A knob asked for twice is two boxes writing one config key, where one of
+    them silently wins -- and a settings file with both in it says nothing
+    about which. So a product whose form already names, say, the excited band
+    hands those keys over here and the pane skips them; a product with nothing
+    of the sort answers ``{}`` and gets the whole pane, as every one of them
+    did before this seam existed.
+
+    Reached through ``runjob`` by fixed module name, the way every other
+    product-shaped answer is (``choices.pickers``, ``formparams.starter``):
+    nothing here may know which flow owns what.
+    """
+    from .. import runjob
+
+    return dict(runjob.form_owns())
+
+
+def adv_groups():
+    """``ADV_GROUPS`` as this install draws it: every group, less the fields
+    its own form owns (``form_owns``). A group emptied of fields keeps its box
+    -- what else is in it (a tick, a picker) is the pane's business."""
+    owned = form_owns()
+    if not owned:
+        return ADV_GROUPS
+    return {
+        key: group._replace(fields=tuple(f for f in group.fields if f[0] not in owned))
+        for key, group in ADV_GROUPS.items()
+    }
+
+
+# The prefix an Advanced field's key carries in a saved form -- ``adv.cell_mm``
+# is the config's ``cell_mm`` as the pane saves it.
+ADV_PREFIX = "adv."
+
+
+def adv_key(key):
+    """The saved-form spelling of the Advanced field for config key ``key``."""
+    return ADV_PREFIX + key
+
+
+def adv_fields():
+    """``ADV_FIELDS`` as this install reads it: the flattened ``adv_groups``,
+    which is what a saved form holds under ``adv.`` and what the guide prints.
+    """
+    return [field for group in adv_groups().values() for field in group.fields]

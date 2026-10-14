@@ -1,7 +1,7 @@
 """DesignFormPage: the base of the pages that carry the shared design form.
 
 The simulate view and every designer show the same antenna inputs — the
-Pattern-frequency section, the Speed / accuracy slider, the Advanced pane and
+Pattern-frequency section, the Speed / optimization slider, the Advanced pane and
 the marker section's feed-width / Feed-layer / Marker-layer picks — as separate
 widgets over one datastore (gui.model.FormModel). Only *where the marker
 section lives* differs: the simulate view builds it as its Feed-marker section,
@@ -15,12 +15,11 @@ Run section and a designer into its Scan section, beside the button that spends
 them, and the model carries the one value behind each (``pass_knobs``,
 sections.passknobs.PassKnobs).
 
-So the sync itself — which sections go into the model, which come back out, and
-what has to be re-derived afterwards so the form agrees with itself — is one
-implementation here rather than a copy per page. A subclass supplies the three
-sections it built (``form``, ``speed``, ``advanced``) and points
-``feed_section`` / ``pass_knobs`` at whichever of its sections owns the feed
-picks and the knobs of the pass.
+The sync itself is the core's (emkit.gui.pages.sharedform.SharedFormPage);
+this base adds the marker section to what it carries and to what is re-derived
+after it. A subclass supplies the three sections it built (``form``,
+``speed``, ``advanced``) and points ``feed_section`` / ``pass_knobs`` at
+whichever of its sections owns the feed picks and the knobs of the pass.
 
 Subclass contract (on top of base.BookPage's):
   * build sections named ``form`` (PatternFreqSection), ``speed``
@@ -28,15 +27,16 @@ Subclass contract (on top of base.BookPage's):
   * override ``feed_section`` to return the section carrying the feed-width
     slider, the Feed-layer picker and this page's marker (the Marker-layer
     picker is built into the Advanced pane, and its pick is shared too);
-  * override ``pass_knobs`` to return the pass knobs its solver section built;
+  * override ``pass_knobs`` to return the pass knobs its solver section built
+    (SharedFormPage);
   * call ``rederive_form()`` after restoring those sections from anywhere else
     (a page's own settings restore does exactly what the model's does).
 """
 
-from ...emkit.gui.pages.base import BookPage
+from ...emkit.gui.pages.sharedform import SharedFormPage
 
 
-class DesignFormPage(BookPage):
+class DesignFormPage(SharedFormPage):
     # --- the sections this base drives ----------------------------------------
     @property
     def feed_section(self):
@@ -44,33 +44,11 @@ class DesignFormPage(BookPage):
         simulate view's Feed-marker section, a designer's Area section)."""
         raise NotImplementedError
 
-    @property
-    def pass_knobs(self):
-        """The knobs of the pass (sections.passknobs.PassKnobs) this page's
-        solver section built: the simulate view's Run section, a designer's
-        Scan section."""
-        raise NotImplementedError
-
     # --- shared design form (gui.model, one model per page) -------------------
-    def shared_snapshot(self):
-        """The shared Pattern-frequency + Advanced fields, the marker section's
-        picks (feed width, Feed layer, Marker layer) and the pass knobs as a
-        flat dict."""
-        return {
-            **self.form.snapshot(),
-            **self.advanced.snapshot(),
-            **self.feed_section.snapshot(),
-            **self.pass_knobs.snapshot(),
-        }
-
-    def shared_restore(self, data):
-        """Set those fields from the model, then re-derive the dependent UI
-        without firing edit events."""
-        self.form.restore(data)
-        self.advanced.restore(data)
-        self.feed_section.restore(data)
-        self.pass_knobs.restore(data)
-        self.rederive_form()
+    def shared_sections(self):
+        """The core's three (band, Advanced, pass knobs) plus the marker
+        section's picks: feed width, Feed layer, Marker layer."""
+        return [*super().shared_sections(), self.feed_section]
 
     def rederive_form(self):
         """Bring everything the restored fields feed back in step, the way the
@@ -79,8 +57,7 @@ class DesignFormPage(BookPage):
         simulation-time ns box), the resonant-length hint and the feed readouts
         (labels only — nothing on the board is reshaped)."""
         self.form.sync_custom_fields()
-        self.speed.on_override()
-        self.pass_knobs.sync()
+        super().rederive_form()
         self.form.update_hint()
         self.feed_section.feed_sync_labels()
 

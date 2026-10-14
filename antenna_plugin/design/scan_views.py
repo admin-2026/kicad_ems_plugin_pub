@@ -1,23 +1,13 @@
-"""The manifest that turns the viewer into a browser over a whole scan.
+"""What a finished scan's view manifests say -- the antenna half of them.
 
-A scan is a folder of runs -- one ``cand-*`` directory per candidate, each
-holding the dumps its solver pass wrote. Reading it means stepping between them
-under the same axes, which is exactly what the shipped viewer does when it is
-pointed at a *manifest* instead of a single dump (``report.html?scan=<file>.js``,
-see ``docs/viewer.md``): the page grows a run switcher, and everything below it
-is redrawn from whichever candidate is selected.
-
-So a finished scan writes no pages of its own. It writes the manifests -- one
-per view, beside the ``cand-*`` dirs -- naming the candidates in ascending
-swept-value order, each with the dump to draw it from and the verdicts to paint
-beside it:
+The manifest itself (the ``window.FDTD_SCAN`` assignment the viewer's run
+switcher loads, and the file it goes in) is the core's, shared with the coupler
+designer's sweep: ``emkit/sim/passfolder.py``. What is here is what a *scan* is
+-- which candidate is the winner, what each row is called, and the verdicts
+painted beside it:
 
     scan_report.js   opened by report.html, over each cand-NN/pcb_data.js
     scan_grid.js     opened by grid.html,   over each cand-NN/pcb_grid.js
-
-A candidate whose dump is missing (a failed run) still gets an entry, without
-one: it is part of the scan's story, and the page says so when it is selected
-rather than leaving it out of the list.
 
 A grid-only pass (the wizard's "Generate grids": every candidate meshed, none
 solved) writes ``scan_grid.js`` alone -- there is nothing to report on -- and
@@ -30,22 +20,19 @@ pass/warn/fail glyphs in Python, and the page paints what it is given.
 Pure stdlib -- no wx, no pcbnew -- so the scan stays testable headless.
 """
 
-import json
 import time
 from pathlib import Path
 
-from ..emkit.sim import simulate
+from ..emkit.sim import passfolder, simulate
 from . import scoring
 
 # The two kinds of view, named once (sim.simulate) so the scan that writes a
 # manifest, the GUI box that opens it and the archive of a single run all use
-# one vocabulary.
+# one vocabulary; the manifest each kind is written into is the core's.
 GRID, REPORT = simulate.GRID, simulate.REPORT
+MANIFEST_FILES = passfolder.MANIFEST_FILES
 
-# Per kind: the manifest written into the scan folder, and the title its page
-# takes while showing it. The dump each entry names comes from simulate.DUMPS,
-# so a scan and a single run never disagree about which file holds what.
-MANIFEST_FILES = {REPORT: "scan_report.js", GRID: "scan_grid.js"}
+# The title each page takes while showing one of them.
 _TITLES = {REPORT: "Antenna scan — report", GRID: "Antenna scan — grids"}
 
 
@@ -92,24 +79,20 @@ def write_manifests(workdir, results, spec, kinds=None):
         subtitle += " · grids only (not solved)"
 
     written = []
-    for kind, name in MANIFEST_FILES.items():
+    for kind in MANIFEST_FILES:
         if kind not in kinds:
             remove_manifest(workdir, kind)
             continue
-        out = workdir / name
-        page = {"title": _TITLES[kind], "subtitle": subtitle}
-        out.write_text(
-            _manifest(workdir, runs, page, simulate.DUMPS[kind]), encoding="utf-8"
+        written.append(
+            passfolder.write_manifest(workdir, kind, runs, _TITLES[kind], subtitle)
         )
-        written.append(str(out))
     return written
 
 
 def remove_manifest(workdir, kind):
-    """Delete a manifest if it is there. Used to retire a view whose data is
-    about to be (or has been) overwritten by runs it doesn't describe -- the
-    folder's views must always match the candidates in it."""
-    (Path(workdir) / MANIFEST_FILES[kind]).unlink(missing_ok=True)
+    """Delete a manifest if it is there (the core's; re-exported so a reader of
+    the scan looks in one place for both halves)."""
+    passfolder.remove_manifest(workdir, kind)
 
 
 def _run_meta(workdir, results, spec):
@@ -146,22 +129,3 @@ def _run_meta(workdir, results, spec):
         run.update(scoring.serialize(r, target))
         runs.append(run)
     return runs
-
-
-def _manifest(workdir, runs, page, dump):
-    """One manifest's text: the ``window.FDTD_SCAN`` assignment the viewer
-    loads (js/dump.js). Each candidate's dump is named relative to the manifest
-    -- so the scan folder stays portable as a whole, and the viewer reading it
-    can live anywhere -- and a candidate that wrote none is named without one.
-
-    An assignment rather than JSON because the page loads it as a classic
-    ``<script src>``: a subresource load, which ``file://`` allows, where a
-    fetch of the same file would be CORS-blocked."""
-    entries = []
-    for run in runs:
-        entry = {"meta": {k: v for k, v in run.items() if k != "dir"}}
-        rel = f"{run['dir']}/{dump}"
-        if run["dir"] and (workdir / run["dir"] / dump).is_file():
-            entry["data"] = rel
-        entries.append(entry)
-    return "window.FDTD_SCAN=" + json.dumps({"page": page, "runs": entries}) + ";\n"

@@ -64,6 +64,7 @@ def test_a_run_is_scored_by_the_same_rules_as_a_scan_candidate():
     reference = scoring.serialize(
         {
             "f_res_ghz": 2.45,
+            "f_res_matched": True,
             "s11_db": -22.0,
             "bw_mhz": payload_bw(payload),
             "r_ohm": 50.0,
@@ -133,6 +134,36 @@ def test_an_antenna_that_resonates_off_target_is_still_reported_off_target():
     rows = {p["key"]: p for p in run_verdicts.evaluate(off, _App())["props"]}
     assert "2.2" in rows["resonance"]["text"]
     assert rows["resonance"]["status"] == scoring.FAIL
+
+
+# The reported sweep: a patch dipping only -4.5 dB at 2.372 GHz, with a
+# deeper -5.8 dB feature of the feed network 1.4 GHz higher up. Nothing in it
+# reaches -10 dB anywhere.
+NOTHING_MATCHED = _dump(
+    [0.49, 1.20, 2.10, 2.372, 2.60, 3.20, 3.8185, 3.92],
+    [8, 12, 30, 41, 60, 25, 38, 22],
+    [-120, -70, -25, -8, 18, -35, 5, -40],
+    [-0.4, -0.9, -2.6, -4.5, -2.2, -3.1, -5.8, -4.9],
+)
+
+
+def test_a_run_that_matches_nowhere_says_so_on_the_row_it_reports():
+    """The reported bug, end to end: this page said "Resonance 3.8185 GHz" --
+    the deepest point of the whole sweep, which was the feed network, with
+    nothing to mark it as a fallback -- while the patch's own 2.372 GHz dip
+    appeared nowhere at all. The row now names that dip and says it is
+    unmatched, and the run cannot come back a pass."""
+    rows = {
+        p["key"]: p for p in run_verdicts.evaluate(NOTHING_MATCHED, _App())["props"]
+    }
+    said = rows["resonance"]["text"]
+    assert 2.3 < float(said.split()[0]) < 2.45  # the patch's dip, refined
+    assert "3.8" not in said
+    assert "unmatched" in said
+    assert rows["resonance"]["status"] != scoring.PASS
+    # Nothing held -10 dB, so there is no band either -- said, not dashed.
+    assert rows["bandwidth"]["text"] == "none at that depth"
+    assert run_verdicts.evaluate(NOTHING_MATCHED, _App())["overall"] == scoring.FAIL
 
 
 def test_each_row_says_which_frequency_it_was_read_at():

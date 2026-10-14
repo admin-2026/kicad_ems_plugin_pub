@@ -63,6 +63,11 @@ class _Page(wx.ScrolledWindow):
     def ScrollLines(self, lines):
         self.scrolled.append(lines)
 
+    # What drop_focus gives the focus to (a real wxPanel would hand a plain
+    # SetFocus on to its first child instead).
+    def SetFocusIgnoringChildren(self):
+        self.SetFocus()
+
 
 class _Field(wx.TextCtrl):
     """A control on that page: the parent chain _redirect_wheel walks up to
@@ -293,6 +298,50 @@ def test_on_macos_a_built_form_binds_nothing_either():
     assert not _bound_to_wheel(field)
 
 
+def test_scrolling_the_page_takes_the_focus_off_a_field():
+    """A caret left in a box that has scrolled out of the view is where the
+    next keystroke goes; the form takes the focus instead, so the arrow keys
+    carry on scrolling."""
+    page, field = _form()
+    widgets.no_scroll(field)
+    field.SetFocus()
+    field.fire("EVT_MOUSEWHEEL", _Notch(field))
+    assert field.focused is False
+    assert page.focused is True
+
+
+def test_the_focus_is_dropped_on_the_next_idle():
+    """Leaving the field fires its kill-focus handler, which commits the value
+    and can rebuild the form -- not from inside the scroll."""
+    page, field = _form()
+    widgets.no_scroll(field)
+    field.SetFocus()
+    deferred = []
+    wx.CallAfter = lambda fn, *args, **kwargs: deferred.append(fn)
+    try:
+        field.fire("EVT_MOUSEWHEEL", _Notch(field))
+        assert field.focused is True  # not touched from inside the handler
+        assert len(deferred) == 1
+        deferred[0]()
+    finally:
+        wx.CallAfter = _CALL_AFTER
+    assert page.focused is True
+
+
+def test_a_focus_outside_the_page_is_left_alone():
+    """The notch goes to the window under the pointer, which on macOS need not
+    be the focused one: scrolling a form must not take the keyboard away from
+    whatever the user is really typing in."""
+    page, field = _form()
+    widgets.no_scroll(field)
+    elsewhere = _Field(None)  # a control on another window
+    elsewhere.SetFocus()
+    field.fire("EVT_MOUSEWHEEL", _Notch(field))
+    assert elsewhere.focused is True
+    assert page.focused is False
+    assert page.scrolled == [-3]  # and the page still scrolled
+
+
 def test_a_control_with_no_page_under_it_swallows_the_notch():
     """The wizard doesn't scroll: there is no page to pan, and the notch must
     still not reach the control (nothing is scrolled, nothing is skipped)."""
@@ -318,6 +367,26 @@ def test_the_spin_arrows_and_typing_still_work():
     _typed(sp, 12)
     assert sp.GetValue() == 12
     assert heard == [9, 12]
+
+
+def test_a_half_typed_spin_field_is_not_read():
+    """Clearing the field to type a new number: GTK reads "" as its clamp,
+    the minimum, so reading it would commit 1 under the user's fingers."""
+    sp, heard = _spin()
+    for text in ("", "-", "0", "51", "4"):
+        sp.type(text)
+    assert heard == [4]
+
+
+def test_a_spin_control_off_live_typing_waits_for_enter():
+    sp = widgets.SpinCtrl(None, min=1, max=64, initial=2, live_typing=False)
+    heard = []
+    sp.bind_change(lambda event: heard.append(sp.GetValue()))
+    sp.type("1")
+    sp.type("16")
+    assert heard == []
+    sp.enter()
+    assert heard == [16]
 
 
 def test_a_focused_spin_control_is_not_excused():

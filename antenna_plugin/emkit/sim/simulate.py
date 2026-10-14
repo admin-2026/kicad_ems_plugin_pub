@@ -15,9 +15,11 @@ stackup and gerbers straight from the live board:
     3. write_config(...)       -> emits the runner YAML in-process via the
                                    plugin-local config module (the plugin
                                    depends on nothing in ./ems)
-    4. run_exe(..., grid_only) -> the bundled solver binary: --grid-only
-                                   first (writes the pcb_grid.js lattice dump
-                                   fast), then the run (writes the pcb_data.js
+    4. run_exe(..., mode)      -> the bundled solver binary (launch.FULL /
+                                   GRID / CELLS): the lattice alone (writes
+                                   the pcb_grid.js dump fast), the cell-size
+                                   scan (pcb_cellscan.js), or the run (writes
+                                   the grid, then the pcb_data.js
                                    dump: every series it measured). Those are
                                    the whole deliverable -- the solver writes
                                    data, never pages. The binary overwrites both
@@ -47,6 +49,7 @@ from dataclasses import dataclass
 from pathlib import Path
 
 from ... import product
+from .. import workfiles
 from . import builds, hostos
 
 # Non-copper layers: (plot suffix, pcbnew layer-id attr, config role). The
@@ -86,7 +89,7 @@ _PLOT_SILK = False
 # ../assets/help_theme.css and is displayed straight from the install tree, so
 # there is nothing to render, template or copy at display time. (A stylesheet
 # link resolves from a file:// page; only ES-module fetches are CORS-blocked,
-# which is why nothing the plugin shows is an ES module -- see docs/viewer.md.)
+# which is why nothing the plugin shows is an ES module -- see pub_docs/viewer.md.)
 # Scripts and network resources stay banned: KiCad's WebView is offline.
 # Where a bundled guide may be: the plugin's own help/ first, the core's
 # second. A guide lives beside the check that names it -- the stackup and
@@ -107,6 +110,7 @@ _PROBLEM_TITLES = {
     "dielectric-eps": "Dielectric permittivity missing",
     "dielectric-count": "Dielectric gap count",
     "no-outline": "Board outline missing",
+    "ports": "Port markers missing",
     "mask-material": "Solder mask material missing",
     "stackup-dirty": "Unsaved stackup changes",
     "docker-not-ready": "The container is not ready",
@@ -183,7 +187,9 @@ def stackup_problems(entries, copper_names, basename="the board file"):
                 "no-stackup",
                 "block",
                 f"{basename} has no physical stackup; open Board Setup > "
-                "Physical Stackup, set every thickness, and save the board",
+                "Physical Stackup, set every thickness, and save the board (or, "
+                "with no window: board stackup --board <board> --copper-um … "
+                "--dielectric-mm … --er … --tand …)",
             )
         ]
 
@@ -333,6 +339,52 @@ def mask_problems(entries, params, basename="the board file"):
     return problems
 
 
+def port_problems(board, params=None):
+    """The markers a run is driven through, as [Problem] -- the board's, read
+    by the flow that knows how many of them it needs and what they are called.
+
+    ``params`` are the run parameters as far as they are known, and the flow
+    reads out of them whatever changes the answer -- for a sweep, how many
+    ports the form asked for, which is a slider and not a constant. Without
+    them the flow falls back to its own default, which is what a caller holding
+    only a board gets.
+
+    A question about *this board* like every other one in :func:`preflight`,
+    and the one that was missing from it: the ports are read off the board at
+    launch (``runjob.apply_ports``) and refused by the config writer
+    (``config.port_refusal``), which is minutes of gerber plotting after the
+    button was pressed -- and a pre-flight that had just answered "nothing
+    about this board will stop a run". Asked here, the same sentence arrives
+    before anything is written.
+
+    Both seams are the product's, so nothing here counts markers or names one:
+    the refusal is the writer's own words, whichever flow wrote them.
+
+    A board that *has* its ports can still be marked wrongly, and that is a
+    warning here rather than silence -- the flow's own
+    (``runjob.port_warnings``), because what a marker is supposed to line up
+    *with* is: an antenna has a marked area with a feed edge, an S-parameter
+    board has nothing of the kind. A feed running off a grid axis is not one of
+    them: the run turns the board onto it and says so in its own report.
+    """
+    from ... import config, runjob
+
+    warned = []
+    try:
+        params = runjob.apply_ports(board, dict(params or {}), warn=warned.append)
+    except RuntimeError as exc:
+        # A marker that cannot be decoded: already a sentence about the
+        # board, and already the one every caller reports.
+        return [Problem("ports", "block", str(exc))]
+    why = config.port_refusal(params)
+    if why:
+        return [Problem("ports", "block", why)]
+    # What `run start` would note about the ports, warned about first (the
+    # same reading: apply_ports' warn), then the flow's own marker checks.
+    warnings = [Problem("ports", "warn", text) for text in warned]
+    return warnings + list(runjob.port_warnings(board))
+
+
 def preflight(board, params=None):
     """Everything that would stop a run, as a structured list -- the GUI
     renders it in the pre-flight banner and disables Run while any "block"
@@ -385,6 +437,8 @@ def preflight(board, params=None):
             )
         )
 
+    problems += port_problems(board, params)
+
     if saved and board_needs_save(board):
         problems.append(
             Problem(
@@ -397,7 +451,7 @@ def preflight(board, params=None):
     return problems
 
 
-def container_problems():
+def container_problems(project=None):
     """Whether the container this machine solves in is ready, as [Problem].
 
     Not a board question at all, which is why it is its own function -- but it
@@ -419,6 +473,11 @@ def container_problems():
     The message is the probe's own (sim.container.probe) -- state and remedy,
     per host -- so the banner, the command line and a refused run say the same
     thing.
+
+    ``project`` is this board's KiCad project folder, which matters only when
+    it holds a recipe of its own: the run then goes into that project's image,
+    and "it has not been built yet" is exactly the kind of thing this reports
+    before a gerber is plotted rather than after.
     """
     from .. import hostprefs
 
@@ -427,7 +486,7 @@ def container_problems():
     from . import container
 
     try:
-        status = container.status(kicad_version=_host_kicad())
+        status = container.status(kicad_version=_host_kicad(), project=project)
     except Exception as exc:  # a probe must never be what stops the window
         return [Problem("docker-not-ready", "block", str(exc))]
     if status.ready:
@@ -640,13 +699,19 @@ def _save_board_file(path, board, skip_settings):
 def project_dir(board):
     """The folder the plugin puts its own folders in: the board file's own
     directory (the KiCad project), or a temp folder when the board is unsaved
-    and has no project directory yet."""
+    and has no project directory yet.
+
+    That temp folder is this product's own (``product.CONFIG_DIR``, the name it
+    already keeps the user's saved entries under): an unsaved board has no
+    project to tell two of them apart, so one shared scratch folder would be
+    both flows running in the same place -- the one thing the names inside it
+    cannot fix, because *every* board that has not been saved lands there."""
     import tempfile
 
     name = board.GetFileName()
     if name:
         return Path(name).resolve().parent
-    return Path(tempfile.gettempdir()) / "antenna_designer"
+    return Path(tempfile.gettempdir()) / product.CONFIG_DIR
 
 
 def output_dir(board):
@@ -656,6 +721,30 @@ def output_dir(board):
     gerbers, config and run results stay with the project.
     """
     return project_dir(board) / "simulation"
+
+
+# What a run writes into that folder before the solver starts, and what the
+# solver is pointed at. This flow's own names (:mod:`workfiles`), because one
+# board's simulation folder is shared by every flow installed on the machine: a
+# second flow starting a run would otherwise rewrite the config the first one's
+# solver is reading and empty the gerber directory under it
+# (:func:`plot_gerbers` clears one before plotting). Re-exported here rather
+# than imported all over -- both frontends, both scan passes and the runner all
+# name these files, and this module is where the folder's layout is written.
+CONFIG_FILE = workfiles.CONFIG
+GERBER_DIR = workfiles.GERBERS
+
+
+def config_path(run_dir):
+    """The runner's config inside ``run_dir`` -- the file the solver is handed
+    and the one its control file sits beside (``sim.runcontrol``)."""
+    return Path(run_dir) / CONFIG_FILE
+
+
+def gerber_dir(run_dir):
+    """Where this run's gerbers are plotted, inside ``run_dir``. The config
+    above points at the files in it, by absolute path."""
+    return Path(run_dir) / GERBER_DIR
 
 
 def library_dir(board):
@@ -671,13 +760,23 @@ def library_dir(board):
 
 
 def scan_dir(board, design_key):
-    """The wizard scan's work folder for ``board``
-    (``simulation/wizard/<design>/``): where a scan plots its gerbers, runs its
-    candidates and writes the combined scan_report / scan_grid views. One place
-    names it, so the scan that writes there and the GUI that re-opens its views
-    can't drift apart -- and each design gets its own subfolder, so scanning one
-    topology never overwrites another's results."""
-    return output_dir(board) / "wizard" / design_key
+    """A designer's folder for ``board`` (``simulation/wizard/<design>/``):
+    where every pass that design has run is kept. One place names it, so the
+    pass that writes there and the GUI that re-opens its views can't drift
+    apart -- and each design gets its own subfolder, so designing one topology
+    never overwrites another's results.
+
+    A *pass* does not run here: it runs in ``results/<stamp>/`` below this,
+    stamped and kept the way a single run is (``sim.passfolder.new_pass`` over
+    :func:`run_results_dir`), with its own candidates, manifests and record. So
+    this folder accumulates passes, and the newest is not the only one anybody
+    can still read.
+
+    The folder itself is this flow's own (:mod:`workfiles`) rather than one
+    both products keep their designers in: two designs named the same thing in
+    two products is a collision nothing would check, and it would show up as
+    one designer reopening another product's passes."""
+    return output_dir(board) / workfiles.WIZARD / design_key
 
 
 # --------------------------------------------------------------------------- #
@@ -895,7 +994,8 @@ def _find_exe(root):
 def write_config(gerbers, stack, params, yaml_path):
     """Emit the runner YAML in-process, seeding it with the measured stack
     thicknesses and the GUI parameters/feed. No dependency on ./ems -- the
-    schema lives in the plugin-local ``config`` module."""
+    schema lives in the plugin-local ``config`` module. Returns the notes on
+    what the run will not write (``ConfigWriter.write``)."""
     from ... import config
 
     return config.write_yaml(gerbers, stack, params, yaml_path)
@@ -925,11 +1025,12 @@ def _spawn(cmd, **popen_kwargs):
 def run_exe(
     solver_exe,
     yaml_path,
-    grid_only,
+    mode,
     on_line=None,
     on_proc=None,
     control=None,
     mount=None,
+    cell_range=None,
 ):
     """Run the FDTD binary, streaming stdout lines to ``on_line`` as they
     arrive. ``on_proc`` (if given) receives the Popen right after launch, so
@@ -959,7 +1060,7 @@ def run_exe(
 
     launcher = launch.of(solver_exe)
     cmd, cwd, name = launcher.command(
-        yaml_path, grid_only=grid_only, control=control, mount=mount
+        yaml_path, mode=mode, control=control, mount=mount, cell_range=cell_range
     )
     proc = _spawn(
         cmd,
@@ -989,29 +1090,56 @@ def run_exe(
 
 
 # The binary always overwrites the same pcb_*.js dumps in the outdir, so each
-# run's are archived verbatim into a per-run folder results/<stamp>/
-# (archive_dump). The stamp (time.strftime('%Y%m%d-%H%M%S')) names the folder
+# run's end up in a per-run folder results/<stamp>/ -- archived there by
+# archive_dump for the window, whose outdir is the board's own folder, and
+# written straight into it by a command-line run, whose outdir *is* that folder
+# (sim.jobs.new_id). The stamp (time.strftime('%Y%m%d-%H%M%S')) names the folder
 # and sorts lexically, so latest_result just takes the newest.
 #
 # That folder is the whole of one run: a run started from the command line
 # keeps its record and its log there too (sim.jobs), so the id `run start`
 # answers names one directory holding everything that run produced.
-_RESULTS_SUBDIR = "results"
+#
+# The archive root is this flow's own (:mod:`workfiles`), which is what makes
+# that last sentence true with two products installed: the record and the log
+# are named for what they are rather than for the flow that wrote them, so one
+# shared root would be `run status` listing the other product's runs -- and two
+# runs started in the same second sharing a folder and overwriting each other's
+# job.json. A run only ever sees its own flow's here.
+_RESULTS_SUBDIR = workfiles.RESULTS
 
 # The two kinds of result a run produces, as the GUI names them.
-GRID, REPORT = "grid", "report"
+GRID, REPORT, WAVE = "grid", "report", "wave"
 
 # Per kind: the file the binary writes into the outdir, and the viewer page
 # that draws it. A dump is the whole deliverable -- the solver writes no HTML
 # at all -- and this is the one place the pairing is stated.
 DUMPS = {REPORT: f"{product.DUMPS[0]}.js", GRID: f"{product.DUMPS[1]}.js"}
-PAGES = {GRID: "grid.html", REPORT: product.REPORT_PAGE}
+PAGES = {GRID: "grid.html", REPORT: product.REPORT_PAGE, WAVE: "wave.html"}
+
+# What a ``launch.CELLS`` run writes instead: not a result of the last run but
+# a plan for the next one, so it is not among DUMPS -- nothing lists it as a
+# run and nothing archives it. It is read where the solver wrote it
+# (cellsize.scan), and the next scan overwrites it.
+CELLSCAN_DUMP = f"{product.CELLSCAN_DUMP}.js"
+
+# The wave animation a run records when its config asks (``wave:`` on a feed
+# port): not one file but one per recorded solve -- ``pcb_wave.js`` for a lone
+# port, ``scattering_wave_p2.js``, ``..._pair1_diff.js`` -- so it is a pattern,
+# not a DUMPS entry. The solver deletes the ones an earlier run left before it
+# starts, so whatever matches in an outdir is this run's.
+WAVE_GLOB = "*_wave*.js"
 
 # The same object as a dump, without the assignment the page needs around it:
 # written beside the ``.js`` only when the run asked for it (``output_json``,
 # a tick on the Advanced pane and a key in the form). Named here, once, so the
 # archiver and every reader of an archived run agree on where it is.
 JSON_DUMPS = {kind: f"{Path(name).stem}.json" for kind, name in DUMPS.items()}
+
+# The S-parameters as Touchstone (``output_snp``): ``pcb.s1p``,
+# ``scattering.s<N>p`` and, with differential pairs, ``scattering_mixed.s<N>p``
+# -- written with the report dump, a snapshot too.
+_TOUCHSTONE_RE = re.compile(r"\.s\d+p$")
 
 
 def results_dir(run_dir):
@@ -1026,7 +1154,7 @@ def run_results_dir(run_dir, stamp):
     return results_dir(run_dir) / stamp
 
 
-def archive_dump(run_dir, kind, stamp):
+def archive_dump(run_dir, kind, stamp=None):
     """Archive this run's ``kind`` dump (:data:`DUMPS`) from ``run_dir`` into
     the per-run folder ``results/<stamp>/``, verbatim, and return its path.
 
@@ -1038,7 +1166,21 @@ def archive_dump(run_dir, kind, stamp):
     (:data:`JSON_DUMPS`): the outdir holds one of each and the next run
     overwrites both, so the copy kept here is the only one that will still
     describe *this* run afterwards.
+
+    **No stamp means there is nothing to copy.** A run started from a command
+    line *is* its per-run folder -- its config, its gerbers and its outdir are
+    all in there (``sim.jobs.new_id``, docs/parallel-runs.md) -- so the
+    dump is already where this would have put it, and it is returned where it
+    lies. The window still passes a stamp, because its outdir really is the
+    board's own folder and the next run there really does overwrite it.
     """
+    if stamp is None:
+        dump = Path(run_dir) / DUMPS[kind]
+        if not dump.is_file():
+            # The same failure the copy below raises, and the same callers
+            # catch it: a run whose dump never landed is not an archived one.
+            raise FileNotFoundError(f"{dump} was not written")
+        return str(dump)
     dest_dir = run_results_dir(run_dir, stamp)
     dest_dir.mkdir(parents=True, exist_ok=True)
     dest = dest_dir / DUMPS[kind]
@@ -1046,7 +1188,48 @@ def archive_dump(run_dir, kind, stamp):
     data = Path(run_dir) / JSON_DUMPS[kind]
     if data.is_file():
         shutil.copyfile(data, dest_dir / data.name)
+    if kind == REPORT:
+        # The animation is written with the report (a snapshot too), and the
+        # next run deletes it from the outdir just as it overwrites the report.
+        for wave in wave_dumps(run_dir):
+            shutil.copyfile(wave, dest_dir / wave.name)
+        for snp in touchstone_files(run_dir):
+            shutil.copyfile(snp, dest_dir / snp.name)
     return str(dest)
+
+
+def touchstone_files(folder):
+    """This run's Touchstone files in ``folder``, sorted by name. The solver
+    writes them right after the report dump but, unlike the wave files, never
+    deletes an earlier run's -- so only those at least as new as the dump are
+    this run's, and a stale ``.s2p`` beside a four-port run is left out."""
+    folder = Path(folder)
+    dump = folder / DUMPS[REPORT]
+    if not dump.is_file():
+        return []
+    since = dump.stat().st_mtime
+    return sorted(
+        path
+        for path in folder.iterdir()
+        if _TOUCHSTONE_RE.search(path.name) and path.stat().st_mtime >= since
+    )
+
+
+def wave_dumps(folder):
+    """The wave animations in ``folder`` (:data:`WAVE_GLOB`), sorted by name."""
+    return sorted(Path(folder).glob(WAVE_GLOB))
+
+
+def wave_label(path):
+    """What one wave file is a movie of, read off its name: ``port 2``,
+    ``pair 1, differential``, or ``the feed`` for a lone port's."""
+    m = re.search(r"_wave(?:_p(\d+)|_pair(\d+)_(diff|comm))?\.js$", Path(path).name)
+    if not m or not (m.group(1) or m.group(2)):
+        return "the feed"
+    if m.group(1):
+        return f"port {m.group(1)}"
+    mode = "differential" if m.group(3) == "diff" else "common mode"
+    return f"pair {m.group(2)}, {mode}"
 
 
 def latest_result(run_dir, kind):
@@ -1095,7 +1278,7 @@ def dump_written(path):
 # The viewer
 # --------------------------------------------------------------------------- #
 # The plugin's own copy of the simulator's front end -- plain HTML/CSS/JS that
-# reads a dump and draws it, shipped like the solver binary is (docs/viewer.md
+# reads a dump and draws it, shipped like the solver binary is (pub_docs/viewer.md
 # says what it is and how to keep the copy in step). It is installed into the
 # board's simulation folder rather than displayed from the install tree,
 # because a page resolves its stylesheet, its scripts and the dump it was
@@ -1104,8 +1287,13 @@ def dump_written(path):
 #
 # The folder is copied wholesale, so it holds only what a page loads -- notes
 # about it go in docs/, or they end up in every user's project.
+# This flow's own folder for it (:mod:`workfiles`): each package ships the
+# report page its own solver's dump needs and nothing else, and the install
+# below replaces the folder wholesale when what it shipped has changed -- so
+# one shared copy is whichever window opened a result last taking the other
+# product's report page off the board's project.
 _VIEWER_SRC = Path(__file__).resolve().parents[1] / "viewer"
-_VIEWER_SUBDIR = "viewer"
+_VIEWER_SUBDIR = workfiles.VIEWER
 # What the installed copy was made from, so a reinstalled or edited viewer
 # replaces it and an unchanged one costs a single file read.
 _VIEWER_STAMP = ".installed"
@@ -1115,11 +1303,18 @@ _VIEWER_STAMP = ".installed"
 DUMP, SCAN = "d", "scan"
 
 
+def viewer_dir(sim_dir):
+    """Where this board's copy of the viewer goes -- whether or not one has
+    been installed. What a caller asks when it wants to *point at* the pages
+    without making them: a command-line run writes no HTML or JS of its own."""
+    return Path(sim_dir) / _VIEWER_SUBDIR
+
+
 def install_viewer(sim_dir):
     """Put this install's copy of the viewer in ``<sim_dir>/viewer/`` and
     return that folder. Re-copied only when the shipped files have changed, so
     opening a result twice costs one digest of the source tree."""
-    dest = Path(sim_dir) / _VIEWER_SUBDIR
+    dest = viewer_dir(sim_dir)
     want = _viewer_digest()
     stamp = dest / _VIEWER_STAMP
     try:

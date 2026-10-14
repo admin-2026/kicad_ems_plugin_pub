@@ -28,6 +28,27 @@ class _Event:
         pass
 
 
+class _Key(_Event):
+    """A key event: which key it is."""
+
+    def __init__(self, code):
+        self.code = code
+
+    def GetKeyCode(self):
+        return self.code
+
+
+# The one control that currently has the keyboard, as wx.Window.FindFocus
+# answers it: a process-wide fact in wx, so a module global here too.
+_focus = [None]
+
+# One line of a control's text, as GetCharHeight answers it. A plain number
+# rather than a theme's: a stub has no font, and what the callers do with it is
+# arithmetic (markerbutton.MarkerButton._fit), which a plausible height
+# exercises as well as a real one.
+CHAR_H = 17
+
+
 class _Size:
     """A wx.Size: the two fields anything here reads off one, under both the
     names wx gives them (``x``/``y`` and ``width``/``height``)."""
@@ -73,6 +94,12 @@ class _Widget:
         self._size = _as_size(kwargs.get("size", (-1, -1)))
         self.best_size = None  # None: no opinion, so GetBestSize is the size
 
+    def SetName(self, name):
+        self._name = name
+
+    def GetName(self):
+        return getattr(self, "_name", "")
+
     def Bind(self, event, handler=None, *args, **kwargs):
         # setdefault, not __init__: a widget whose subclass skipped super()
         # still records its bindings.
@@ -91,6 +118,9 @@ class _Widget:
         return self.focused
 
     def SetFocus(self):
+        if _focus[0] is not None:
+            _focus[0].focused = False  # only one control has it at a time
+        _focus[0] = self
         self.focused = True
 
     def Enable(self, enable=True):
@@ -127,6 +157,15 @@ class _Widget:
 
     def SetInitialSize(self, size):
         self._size = _as_size(size)
+
+    # Real, because a control may be sized in rows of its own text
+    # (a marker button is floored at two rows, gui.markerbutton): the size it
+    # asks for is what a test reads back off GetSize.
+    def SetMinSize(self, size):
+        self._size = _as_size(size)
+
+    def GetCharHeight(self):
+        return CHAR_H
 
     def GetClientSize(self):
         return self._size
@@ -324,6 +363,42 @@ class _SpinCtrl(_Slider):
         self._min = kwargs.get("min", 0)
         self._max = kwargs.get("max", 2**31 - 1)
         self._value = kwargs.get("initial", 0)
+        self._text = None  # what is typed in the field, when it isn't the value
+
+    def GetTextValue(self):
+        return str(self._value) if self._text is None else self._text
+
+    def GetValue(self):
+        # GTK reads a half-typed field as its clamp: "" is the minimum.
+        if self._text is not None:
+            try:
+                self._value = min(max(int(self._text), self._min), self._max)
+            except ValueError:
+                self._value = self._min
+            self._text = None
+        return self._value
+
+    def SetValue(self, value):
+        self._text = None
+        super().SetValue(value)
+
+    def type(self, text):
+        """A keystroke in the field: it now holds ``text``, and EVT_TEXT fires
+        with the key down -- the value is not committed until it is read."""
+        self._text = text
+        self._key("EVT_TEXT")
+
+    def enter(self):
+        """Enter in the field: a key down, and on GTK no event of its own."""
+        self.fire("EVT_KEY_DOWN", _Key(sys.modules["wx"].WXK_RETURN))
+        self.fire("EVT_KEY_UP")
+
+    def _key(self, name):
+        self.fire("EVT_KEY_DOWN", _Key(0))
+        try:
+            self.fire(name)
+        finally:
+            self.fire("EVT_KEY_UP")
 
 
 class _Image(_Widget):
@@ -370,11 +445,18 @@ class _StaticBitmap(_Widget):
         super().__init__(*args, **kwargs)
         self.bitmap = kwargs.get("bitmap")
 
-    def SetBitmap(self, bitmap):
+    def SetBitmap(self, bitmap, *args):
         self.bitmap = bitmap
 
     def GetBitmap(self):
         return self.bitmap
+
+
+class _Button(_StaticBitmap):
+    """A button, which for a marker button is also a control that holds a
+    picture: the drawing it places is on the button itself
+    (gui.markerbutton.MarkerButton), so a test reads it back the same way it
+    reads a row's illustration."""
 
 
 class _Sizer(_Widget):
@@ -393,6 +475,23 @@ class _Sizer(_Widget):
 
     def GetItemCount(self):
         return len(self.items)
+
+    # Real, not swallowed: a section that shows and hides whole rows of itself
+    # (the sweep's Ports box, one row per port) drives its layout through the
+    # sizer rather than the widgets -- wx only skips an item whose *sizer item*
+    # is hidden -- so which items are shown is state a test reads back.
+    def Show(self, item, show=True, recursive=False):
+        if isinstance(item, bool):  # wxSizer::ShowItems, spelled Show(bool)
+            self.hidden = set() if item else set(self.items)
+            return
+        self.hidden = getattr(self, "hidden", set())
+        if show:
+            self.hidden.discard(item)
+        else:
+            self.hidden.add(item)
+
+    def IsShown(self, item):
+        return item not in getattr(self, "hidden", ())
 
 
 class _Choice(_Widget):
@@ -467,6 +566,15 @@ class _CollapsiblePane(_Widget):
         return self.pane
 
 
+class _Window(_Widget):
+    """wx.Window, which is only ever asked the one static question: which
+    control has the keyboard right now (widgets.drop_focus)."""
+
+    @staticmethod
+    def FindFocus():
+        return _focus[0]
+
+
 class _SystemSettings:
     @staticmethod
     def GetColour(_which):
@@ -486,7 +594,7 @@ def _install():
     wx.Slider = _Slider
     wx.RadioButton = _RadioButton
     wx.SpinCtrl = _SpinCtrl
-    wx.Button = _Widget
+    wx.Button = _Button
     wx.Gauge = _Widget
     wx.ActivityIndicator = _ActivityIndicator
     wx.Image = _Image
@@ -494,6 +602,7 @@ def _install():
     wx.StaticBitmap = _StaticBitmap
     wx.Choice = _Choice
     wx.CollapsiblePane = _CollapsiblePane
+    wx.Window = _Window
     wx.Size = _Size
     wx.BoxSizer = _Sizer
     wx.StaticBoxSizer = _Sizer

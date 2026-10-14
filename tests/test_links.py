@@ -48,7 +48,6 @@ def test_entries_are_named_absolute_urls():
     assert [row.name for row in rows] == [
         "automaticphysics.com",
         "GitHub",
-        "Discord",
     ]
     assert links.ISSUES_URL.startswith(links.GITHUB_URL)
     for row in rows:
@@ -56,12 +55,12 @@ def test_entries_are_named_absolute_urls():
         assert row.url.startswith("https://"), row.url
 
 
-def test_both_urls_are_published_addresses():
-    """Both destinations exist, so nothing offered here may be a stand-in --
+def test_every_url_is_a_published_address():
+    """Every destination exists, so nothing offered here may be a stand-in --
     add a link before its destination is published and it goes under
     PLACEHOLDER_HOST, which is what the section's note keys off."""
     assert not any(links.is_placeholder(row.url) for row in links.entries())
-    assert links.is_placeholder(links.PLACEHOLDER_HOST + "chat")
+    assert links.is_placeholder(links.PLACEHOLDER_HOST + "docs")
 
 
 # The repository each result page is signed with. Deliberately *not*
@@ -77,12 +76,13 @@ def test_both_urls_are_published_addresses():
 VIEWER_CREDITS = {
     "report.html": "https://github.com/admin-2026/kicad_ems_plugin_pub",
     "scattering.html": "https://github.com/admin-2026/kicad_si_plugin_pub",
-    "grid.html": None,  # per dump, from js/grid.js
+    "grid.html": None,  # per dump, js/pagekit.js's vizCreditFlow
+    "wave.html": None,  # the same
 }
 
-# What this product ships of that: its own result page, plus the grid every
-# flow writes.
-SHIPPED_PAGES = sorted({"grid.html", PRODUCT.REPORT_PAGE})
+# What this product ships of that: its own result page, plus the grid and the
+# wave animation every flow writes.
+SHIPPED_PAGES = sorted({"grid.html", "wave.html", PRODUCT.REPORT_PAGE})
 
 
 def test_the_result_pages_are_signed_with_the_published_address():
@@ -108,20 +108,25 @@ def test_another_products_result_page_is_not_installed():
     """A page this flow never writes the data for would still be copied into
     the user's board directory (sim.simulate.install_viewer copies the folder
     whole), and its credit line points at another product's repository. So it
-    is not here: assembly drops it, with the script it loads."""
+    is not here: assembly drops it, with the scripts it loads -- its own and
+    its sections' (scattering.html's scattering_filter.js, ...)."""
     viewer = CORE / "viewer"
     for page in VIEWER_CREDITS:
         if page in SHIPPED_PAGES:
             continue
         assert not (viewer / page).exists(), page
         assert not (viewer / "js" / f"{page[:-5]}.js").exists(), page
+        assert not list((viewer / "js").glob(f"{page[:-5]}_*.js")), page
 
 
 def test_the_shared_page_credits_whichever_flow_wrote_the_dump():
-    """grid.html is drawn for both products, so its signature cannot be in the
-    HTML: js/grid.js rewrites it from the dump that answered, and every
-    address it can choose is one of this project's."""
-    script = (CORE / "viewer" / "js" / "grid.js").read_text(encoding="utf-8")
+    """grid.html and wave.html are drawn for both products, so their signature
+    cannot be in the HTML: js/pagekit.js rewrites it from the dump that
+    answered, and every address it can choose is one of this project's."""
+    js = CORE / "viewer" / "js"
+    for page in ("grid.js", "wave/page.js"):
+        assert "vizCreditFlow();" in (js / page).read_text(encoding="utf-8")
+    script = (js / "pagekit.js").read_text(encoding="utf-8")
     assert ".credit a" in script
     assert "https://github.com/admin-2026/kicad_${p}_plugin_pub" in script
     # The two it can name, and the dump name that tells them apart.
@@ -140,13 +145,13 @@ def test_the_section_offers_a_row_per_link():
 
 
 def test_the_feedback_box_asks_for_reports_and_offers_the_tracker():
-    """The section below the links: it asks for bugs and features, points at
-    the chat for the rest, and the one link it offers is the issue tracker."""
+    """The section below the links: it asks for bugs and features, and the
+    one link it offers is the issue tracker."""
     page = _Page()
     body = wx.BoxSizer()
     feedback_section.FeedbackSection(page, body)
     note = "\n".join(_labels(body))
-    for word in ("bug", "feature", "versions", "Discord"):
+    for word in ("bug", "feature", "versions"):
         assert word in note, word
     tips = [w.tooltip for w in _flatten(body) if getattr(w, "tooltip", "")]
     assert tips == [links.ISSUES_URL]

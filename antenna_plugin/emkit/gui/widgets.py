@@ -9,7 +9,7 @@ import wx
 # so the conversions live with that translation and a widget module imports
 # them rather than owning a second spelling of them.
 from ..formparams import bool_str, parse_bool, to_float  # noqa: F401
-from . import gtk_wheel, mac_enable
+from . import gtk_wheel, mac_enable, mac_snap
 
 # Fixed control widths: fields, dropdowns and the speed slider keep these
 # sizes regardless of how the dialog is resized. Sized so that at the default
@@ -64,6 +64,34 @@ def _redirect_wheel(event):
     delta = event.GetWheelDelta() or 120
     notches = event.GetWheelRotation() / delta
     target.ScrollLines(-round(notches * event.GetLinesPerAction()))
+    drop_focus(target)
+
+
+def drop_focus(scroll):
+    """The form is scrolling: take the keyboard off whatever control in it has
+    the focus, and give it to the form itself. A caret left blinking in a box
+    that has scrolled out of the view is where the next keystroke would have
+    gone; on the form, the arrow and page keys carry on scrolling instead.
+
+    Only for a control inside ``scroll``. A notch is delivered to the window
+    under the pointer whether or not it is the focused one (on macOS to an
+    unfocused *window* at that), so a page that took the focus on every scroll
+    event would take it from whatever the user is actually typing in.
+
+    Deferred to the next idle, never done from inside the handler: leaving a
+    field fires its own kill-focus handler, which commits the value and may
+    rebuild the form -- not while wx is still scrolling it (gui.mac_scroll)."""
+    focused = wx.Window.FindFocus()
+    if focused is None or focused is scroll:
+        return
+    window = focused
+    while window is not None and window is not scroll:
+        window = window.GetParent()
+    if window is None:
+        return  # the focus is somewhere else entirely; leave it there
+    # SetFocusIgnoringChildren: a wxPanel -- which a ScrolledWindow is -- hands
+    # a plain SetFocus straight on to its first child, i.e. back into the form.
+    wx.CallAfter(getattr(scroll, "SetFocusIgnoringChildren", scroll.SetFocus))
 
 
 def no_scroll(ctrl):
@@ -277,6 +305,23 @@ class Slider(_WheelGuard, wx.Slider):
         super().__init__(*args, **kwargs)
         self._guard_wheel([wx.EVT_SLIDER])
         self._fit_knob()
+        self._fit_ticks(kwargs.get("style", 0))
+
+    def _fit_ticks(self, style):
+        """A slider asked for tick marks is asked to stop on them (mac_snap):
+        wx draws the marks on macOS but leaves the NSSlider tracking the
+        pointer between them, so the thumb comes to rest off the stop it just
+        picked. One mark per value, since that is what these sliders are --
+        a stop per preset, a stop per port -- and off macOS nothing happens at
+        all. The style is taken from the caller's own keyword rather than read
+        back off the window: the two are the same answer, and this runs while
+        the control is still being built."""
+        self._ticked = bool(style & wx.SL_AUTOTICKS)
+        self._snap()
+
+    def _snap(self):
+        if self._ticked:
+            mac_snap.snap_to_ticks(self, self.GetMax() - self.GetMin() + 1)
 
     def _fit_knob(self):
         """Never be shorter than the knob macOS draws (MAC_SLIDER_H), the way
@@ -297,9 +342,11 @@ class Slider(_WheelGuard, wx.Slider):
 
     def SetRange(self, min_value, max_value):
         """Re-range, remembering where that left the value: a narrowed range
-        clamps it, and the clamped position is the one to revert to."""
+        clamps it, and the clamped position is the one to revert to. A ticked
+        slider is asked to stop on its ticks again, since their count moved."""
         super().SetRange(min_value, max_value)
         self._committed = self.GetValue()
+        self._snap()  # a stop per value still, however many there now are
 
     def _deliberate(self):
         """The focus counts here, on top of the shared tests. Arrow/Home/End
@@ -311,6 +358,12 @@ class Slider(_WheelGuard, wx.Slider):
         return super()._deliberate() or self.HasFocus()
 
 
+# What a spin control off live typing waits for: Enter, or the typing stopped
+# this long -- the focus leaving is too late (GTK has put its old value back).
+ENTER_KEYS = (wx.WXK_RETURN, wx.WXK_NUMPAD_ENTER)
+TYPING_PAUSE_MS = 800
+
+
 class SpinCtrl(_WheelGuard, wx.SpinCtrl):
     """A wx.SpinCtrl the mouse wheel cannot move, on GTK as well as MSW. Bind
     value changes with ``bind_change``, not EVT_SPINCTRL/EVT_TEXT: both are
@@ -319,12 +372,59 @@ class SpinCtrl(_WheelGuard, wx.SpinCtrl):
     Unlike Slider this does *not* let the focus stand in for a keystroke: a
     GtkSpinButton takes the focus when it scrolls, so by the time the value
     changes the control is focused either way. It doesn't need to -- a spin
-    control's keystrokes go to its text field, and those wx does deliver."""
+    control's keystrokes go to its text field, and those wx does deliver.
 
-    def __init__(self, *args, **kwargs):
+    Typing is heard only once the text is a whole number in range: on GTK,
+    reading a half-typed field ("" while it is cleared to type a new number)
+    commits the spin button's clamp of it -- the minimum -- under the user's
+    fingers. ``live_typing=False`` waits for Enter, or a pause in the typing
+    (TYPING_PAUSE_MS), for a value whose every keystroke would act (typing 16
+    passes through 1) -- and commits the text itself then: GTK sends no event
+    for Enter, and has put its old value back by the time the focus goes."""
+
+    def __init__(self, *args, live_typing=True, **kwargs):
         super().__init__(*args, **kwargs)
-        self._guard_wheel([wx.EVT_SPINCTRL, wx.EVT_TEXT])
+        self._live_typing = live_typing
+        self._pause = None  # the commit waiting for the typing to stop
+        self._guard_wheel([wx.EVT_SPINCTRL])
+        self.Bind(wx.EVT_TEXT, self._on_text)
         self._fit_arrows()
+
+    def _on_text(self, event):
+        if self._live_typing:
+            if self._typed_in_range():
+                self._on_change(event)
+            return
+        if self._pause is not None:
+            self._pause.Stop()
+        self._pause = wx.CallLater(TYPING_PAUSE_MS, self._commit_typed)
+
+    def _on_key_down(self, event):
+        if not self._live_typing and event.GetKeyCode() in ENTER_KEYS:
+            # Enter is this field's commit, and taken here: passed on, it
+            # presses the window's default button (Run simulation).
+            self._commit_typed()
+            return
+        super()._on_key_down(event)
+
+    def _commit_typed(self, event=None):
+        """The typed number, committed as a change -- or, half-typed,
+        nothing: the spin button shows its value again."""
+        if not self or not self._typed_in_range():
+            return
+        value = int(self.GetTextValue().strip())
+        if value == self._committed:
+            return
+        self.SetValue(value)
+        for handler in self._handlers:
+            handler(event)
+
+    def _typed_in_range(self):
+        try:
+            value = int(self.GetTextValue().strip())
+        except ValueError:
+            return False
+        return self.GetMin() <= value <= self.GetMax()
 
     def _fit_arrows(self):
         """Never be narrower than the native control needs: a caller's fixed
@@ -484,6 +584,108 @@ def set_choice(choice, text):
         choice.SetStringSelection(text)
 
 
+def fill_layer_choice(choice, names, fallback=""):
+    """Refill a layer picker from ``names``, keeping the pick the board still
+    offers and falling back to ``fallback`` (or the last entry) when it
+    doesn't.
+
+    The move every picker built out of the board's own layers makes, because
+    the board is edited while the window is open: a layer can be added, removed
+    or taken by the picker beside this one (a ground plane may not sit on the
+    layer its own antenna is drawn on, and neither may a coupler's). Keeping
+    the pick is the point -- rebuilding the list must not quietly move copper
+    onto another layer. The last entry is the fallback's own fallback because
+    these lists run top foil first, and the plane a structure is referenced to
+    is the bottom one on the two-layer board it is usually drawn on."""
+    current = choice.GetStringSelection()
+    choice.Clear()
+    for name in names:
+        choice.Append(name)
+    if current in names:
+        choice.SetStringSelection(current)
+    elif fallback in names:
+        choice.SetStringSelection(fallback)
+    elif names:
+        choice.SetSelection(len(names) - 1)
+
+
+class StepSlider(Slider):
+    """A slider over a list of stops -- one tick per stop, the thumb resting
+    only on them (Slider, mac_snap) -- with its two ends captioned under it.
+
+    Every slider on the forms that picks one of a few things is this: the
+    Speed / optimization presets, the Cell size slider's scanned cells, the port
+    count. The positions are indices into ``stops`` and nothing reads them but
+    this class: a caller asks for the ``stop`` the thumb is on, puts the thumb
+    on one (``show``), hears a pick as the stop picked (``bind_pick``) and may
+    swap the list (``set_stops``) -- so no caller does index arithmetic, keeps
+    its own copy of the list, or guards an index against a list that changed.
+
+    ``ends`` is ``("◀ Fastest", "Most accurate ▶")``; ``sizer`` is the slider
+    over those labels, kept from stretching so they line up under the
+    fixed-width scale and not the window edges.
+    """
+
+    def __init__(self, parent, ends, stops, value=None, width=SLIDER_W):
+        self.stops = list(stops)
+        super().__init__(
+            parent,
+            value=self._index(value) or 0,
+            minValue=0,
+            maxValue=self._last(),
+            size=(width, -1),
+            style=wx.SL_HORIZONTAL | wx.SL_AUTOTICKS,
+        )
+        from .theme import HAIR
+
+        labels = wx.BoxSizer(wx.HORIZONTAL)
+        labels.Add(muted(wx.StaticText(parent, label=ends[0])), 0)
+        labels.AddStretchSpacer(1)
+        labels.Add(muted(wx.StaticText(parent, label=ends[1])), 0)
+        self.sizer = wx.BoxSizer(wx.VERTICAL)
+        self.sizer.Add(self, 0, wx.EXPAND)
+        self.sizer.Add(labels, 0, wx.EXPAND | wx.TOP, HAIR)
+
+    def _last(self):
+        # wx wants a range: an empty or one-stop list stands at two positions
+        # (the caller greys a slider with nothing to pick).
+        return max(len(self.stops) - 1, 1)
+
+    def _index(self, stop):
+        try:
+            return self.stops.index(stop)
+        except ValueError:
+            return None
+
+    @property
+    def stop(self):
+        """The stop the thumb is on, or None with no stops."""
+        i = self.GetValue()
+        return self.stops[i] if 0 <= i < len(self.stops) else None
+
+    def show(self, stop):
+        """Put the thumb on ``stop`` without firing a pick; whether it is one
+        (a value that is not leaves the thumb where it was)."""
+        i = self._index(stop)
+        if i is not None:
+            self.SetValue(i)
+        return i is not None
+
+    def set_stops(self, stops):
+        """Swap the list (the thumb stays at its position, clamped)."""
+        self.stops = list(stops)
+        self.SetRange(0, self._last())
+
+    def bind_pick(self, on_pick):
+        """``on_pick(stop)`` when the user moves the thumb onto a stop."""
+
+        def picked(_event=None):
+            if self.stop is not None:
+                on_pick(self.stop)
+
+        self.bind_change(picked)
+
+
 def set_slider(slider, text):
     """Move a wx.Slider to the integer position in ``text`` (wx clamps to the
     slider's range); a blank/non-numeric value leaves it alone."""
@@ -582,8 +784,23 @@ class UnitSlider:
             grid.Add(cell, 0, wx.ALIGN_CENTER_VERTICAL)
         else:
             grid.Add(self._readout, 0, wx.ALIGN_CENTER_VERTICAL)
-        self.slider.bind_change(lambda event: on_change())
+        self.slider.bind_change(self._slid)
         self.sync_label()
+
+    def _slid(self, _event):
+        """The user moved the slider: the readout follows it, then the caller
+        is told. Here rather than in each caller's handler because the two
+        halves are one knob -- a box still showing 12.5 while the thumb sits at
+        37.5 is the control disagreeing with itself, and it only takes one
+        section forgetting the call. Typing in the box goes the other way and
+        needs nothing: ``_commit`` moves the slider to what was typed.
+
+        The readout first, so a handler that refuses the change (no marker to
+        turn, a reshape that raised) still leaves the two halves agreeing on
+        where the thumb is -- and a handler that sets a different value
+        afterwards syncs it again through ``set_value``."""
+        self.sync_label()
+        self._on_change()
 
     def value(self):
         """The slider's position in real units."""
@@ -672,3 +889,43 @@ class UnitSlider:
                 pass  # the field went away with the dialog
 
         wx.CallAfter(settle)
+
+
+# The Angle control's slider, in tenths of a degree over a whole turn: fine
+# enough for any angle anybody types, and 360 reads back as the 0 it is.
+ANGLE_SCALE = 10
+ANGLE_RANGE = (0, 360 * ANGLE_SCALE)
+
+ANGLE_TIP = (
+    "Turn the placed marker, in degrees counter-clockwise (0 = as placed). "
+    "KiCad's own R turns it in whole rotation steps; this is how it reaches "
+    "an angle between them — type one in the box for an exact figure. "
+    "Everything else about the marker is dragged on the board."
+)
+
+
+def angle_slider(grid, parent, on_change, tip=ANGLE_TIP):
+    """The Angle row of a marker box (three cells of ``grid``): a slider to
+    sweep the marker round and a box to type the exact figure, in the degrees
+    KiCad means everywhere else — counter-clockwise on screen, 0 for a marker
+    as it was placed.
+
+    Every flow that marks an area needs this one control and needs it to mean
+    the same thing, because it is the one thing about a marker the *board*
+    cannot say: KiCad turns a selection by its rotation step (Preferences → PCB
+    Editor → Editing Options) and only a footprint carries an angle anyone can
+    type, so a marker group can never be dragged to 37.5° on the canvas.
+    """
+    return UnitSlider(
+        grid,
+        parent,
+        "Angle",
+        ANGLE_RANGE,
+        0,
+        ANGLE_SCALE,
+        on_change,
+        fmt="{:.1f}".format,
+        editable=True,
+        suffix="°",
+        value_w=56,
+    ).set_tip(tip)

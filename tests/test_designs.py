@@ -154,6 +154,68 @@ def test_every_design_guides_itself():
             assert c.key in text, (design.key, c.key)
 
 
+def test_the_guide_names_every_array_key():
+    """None of the array keys is in a starter form, so the array section of
+    ``guide`` is the only place an agent learns them: a key renamed in
+    ``beams``/``portset`` and not there is one no agent will ever set."""
+    beams = load("beams")
+    portset = load("emkit.portset")
+    sections = dict(load("runjob").guide_sections())
+    text = sections["Simulating a phased array or a MIMO antenna"]
+    for key in (portset.COUNT_KEY, portset.DRIVEN_KEY, *beams.KEYS, *beams.MODES):
+        assert key in text, key
+    assert "{{max_ports}}" not in text
+
+
+def test_a_guides_knob_is_the_settings_line_that_sets_it():
+    """The page's knobs are not a description of the form, they *are* the
+    form: each is printed as the line a caller pastes into settings.yaml, so
+    a reader who never sees the window still ends up with a placeable design
+    (design/placement.py reads exactly these keys back).
+
+    Paste-ready is the part worth holding: a flat form reads everything after
+    the colon as the value, so the label and the range have to sit behind a
+    `#` -- which is a comment in the very file the line goes into.
+    """
+    for design in registry.DESIGNS:
+        text = design.guide(F0)
+        for p in design.params:
+            # The colon is part of what is matched: one design's `inset` is
+            # another line's `inset_gap`, and a prefix match reads the wrong
+            # knob's line without failing.
+            key = base.settings_key(design, p.key)
+            line = next(
+                (ln for ln in text.splitlines() if ln.strip().startswith(key + ":")), ""
+            )
+            assert line, (design.key, p.key)
+            value, note = line.split(":", 1)[1].split("#", 1)
+            assert float(value.strip()) > 0, line  # a number, and only a number
+            assert p.label in note, line
+        # A design that radiates against a plane needs the layer naming too:
+        # it is placed with the antenna and simulated under every candidate,
+        # and it is the one knob of such a design that is not a millimetre.
+        assert design.needs_ground_plane == (
+            base.settings_key(design, "ground_layer") in text
+        ), design.key
+
+
+def test_a_guide_names_the_scan_keys_the_window_writes_too():
+    """The `.min`/`.max` pairs and the two rows beside them are in every saved
+    form, so a reader who only has the page has to find them here -- and has to
+    be told they bound the window's sweep and not a placement, which validates
+    against the area marker instead (design/placement.py reads the bare knob)."""
+    for design in registry.DESIGNS:
+        text = design.guide(F0)
+        for key in (
+            base.settings_key(design, "<knob>", "min"),
+            base.settings_key(design, "<knob>", "max"),
+            base.settings_key(design, "param"),
+            base.settings_key(design, "count"),
+        ):
+            assert key in text, (design.key, key)
+        assert "area marker" in text, design.key
+
+
 def test_a_guides_millimetres_are_the_seeds_at_that_frequency():
     """The one arithmetic claim a design's page makes. Read at two
     frequencies, because a hard-coded number would pass at one of them."""
@@ -302,6 +364,22 @@ def test_solved_copper_is_axis_aligned_and_covers_every_segment():
         assert len(bare) == len(rects)
 
 
+def test_every_design_gives_the_overlap_check_copper_to_judge():
+    """The warning before a placement -- and the refusal behind the command
+    line's ``--allow-overlap`` -- tests *the antenna's own copper* against the
+    metal already inside the area (design.placement.problems over
+    markers.area_checks.antenna_problems). A design whose solved paths came
+    back as no rectangles at all would sail through it by having nothing to
+    judge, which is the one way that check can be quietly wrong on one
+    topology while working on the others."""
+    for design in registry.DESIGNS:
+        values = design.default_values(F0)
+        rects = _default_geo(design).copper_rects(
+            values[design.WIDTH_KEY], 0.0, include_stub=False
+        )
+        assert rects, design.key
+
+
 def test_describe_is_a_one_liner():
     for design in registry.DESIGNS:
         text = design.describe(_default_geo(design))
@@ -316,7 +394,7 @@ def test_every_design_emits_a_loadable_footprint():
         geo = _default_geo(design)
         name = footprints.item_name(design, F0, geo.total_mm)
         assert "." not in name and name.startswith(design.footprint_prefix)
-        text = footprints.sexpr(design, geo, design.default_values(F0), F0)
+        text = footprints.sexpr(design, geo, design.default_values(F0), F0, "F_Cu")
         assert text.count("(") == text.count(")"), design.key
         assert text.startswith(f'(footprint "{name}"')
         assert '(layer "F.Cu")' in text
@@ -333,6 +411,37 @@ def test_every_design_emits_a_loadable_footprint():
         # A design with a second pad short-circuits two nets on purpose.
         tie = f'  (net_tie_pad_groups "{", ".join(n for n, _pt in pads)}")'
         assert (tie in text) == (len(pads) > 1), design.key
+
+
+def test_the_antenna_is_drawn_on_the_layer_it_was_fed_on():
+    """The Feed layer pick decides where the copper goes -- it is the layer the
+    scan spliced the candidate into, so a footprint that ignored it would
+    fabricate a board nobody simulated. On the back it is the same pad copper
+    as on the front; on an inner layer it cannot be, since KiCad draws no pad
+    there, so the radiator becomes one pre-filled zone per rectangle and the
+    pads stay behind to carry the net."""
+    for design in registry.DESIGNS:
+        geo = _default_geo(design)
+        values = design.default_values(F0)
+        rects = geo.copper_rects(values[design.WIDTH_KEY], 0.0, include_stub=False)
+
+        back = footprints.sexpr(design, geo, values, F0, "B_Cu")
+        assert '(pad "1" smd custom (at 0 0)' in back, design.key
+        assert back.count('(layers "B.Cu")') == len(design.footprint_pads(geo))
+        assert "(zone " not in back, design.key  # a face needs no zone
+
+        inner = footprints.sexpr(design, geo, values, F0, "In2_Cu")
+        assert inner.count("(") == inner.count(")"), design.key
+        # Every pad is still there, on that layer, and none of them carries
+        # copper any more: the anchor is a plain square.
+        assert inner.count("(pad ") == len(design.footprint_pads(geo)), design.key
+        assert inner.count('(layers "In2.Cu")') == inner.count("(pad "), design.key
+        assert "smd custom" not in inner and "gr_poly" not in inner, design.key
+        # ...it is the zones that carry it, one per rectangle, each pre-filled
+        # so the copper is there before anyone refills zones.
+        assert inner.count("(zone (net 0)") == len(rects), design.key
+        assert inner.count('(filled_polygon (layer "In2.Cu")') == len(rects), design.key
+        assert "fp_poly" not in inner, design.key
 
 
 def test_footprint_radiator_is_one_blob_touching_the_anchor():
@@ -381,7 +490,7 @@ def test_footprint_pads_are_exactly_the_track_width():
             values = dict(design.default_values(F0))
             values[design.WIDTH_KEY] = trace_w
             geo = design.solve(_area(design), "bottom", design.feed_frac, values)
-            text = footprints.sexpr(design, geo, values, F0)
+            text = footprints.sexpr(design, geo, values, F0, "F_Cu")
             # Pad lines only: the font sizes are "(size 1 1)" too.
             sizes = [
                 line.split("(size ")[1].split(")")[0]

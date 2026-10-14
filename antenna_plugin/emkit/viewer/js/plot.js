@@ -35,6 +35,11 @@ function vizRunLine(r) {
           ` (${r.steps} / ${r.plannedSteps} steps)`;
   if (r.ringDownDb !== null && r.ringDownDb !== undefined)
     s += ` &middot; ring-down <b class="num">${r.ringDownDb.toFixed(1)} dB</b>`;
+  // A periodic (CW) drive: how steady its record is, and whether it has one.
+  if (r.steadyDb !== null && r.steadyDb !== undefined)
+    s += ` &middot; period change <b class="num">${r.steadyDb.toFixed(1)} dB</b>`;
+  if (r.recordFromNs === null)
+    s += ` &middot; <b class="warn">settling, no steady record yet</b>`;
   if (r.partial)
     s += ` &middot; <b class="warn">${r.sample > 0
               ? 'live sample #' + r.sample + ', run still going'
@@ -68,6 +73,32 @@ function vizLinkRegister(key, id, showAt) {
   g.set(id, showAt);
   return g;
 }
+// Hidden traces. Clicking a legend entry hides its trace (click again to
+// bring it back). The set is shared by a link group, so hiding S21 on the
+// magnitude panel hides it on the phase panel too -- matched by `sr.key`,
+// falling back to the label -- and it outlives a re-plot (resize, reload).
+const vizHidden = new Map();
+function vizHiddenSet(key) {
+  if (!vizHidden.has(key)) vizHidden.set(key, new Set());
+  return vizHidden.get(key);
+}
+// Hide (or show) traces `keys` in hidden set `key` -- a link key, or a plot's
+// own id -- and redraw every plot reading it. The canvas legend and an HTML
+// legend beside the plots (js/sparams.js) both toggle through here.
+function vizToggleTraces(key, keys, hide) {
+  const h = vizHiddenSet(key);
+  for (const k of keys) hide ? h.add(k) : h.delete(k);
+  for (const fn of (vizLinkGroups.get(key) || new Map()).values()) fn(null);
+}
+// Optional, for an x that is not a plain number and samples that are not a
+// sweep (dated samples, or one slot per category):
+//   opts.xfmt(x)        the tick and tooltip label for an x
+//   opts.xticks(a, b)   the tick positions, instead of vizTicks
+//   opts.tip(i)         extra tooltip lines at sample i (muted, under the values)
+//   sr.bridge           draw the line across nulls instead of lifting the pen
+//   sr.line === false   no line, markers only
+//   sr.marks[i]         a marker at sample i: 'dot', 'ring' (hollow) or 'x'
+//   sr.lo[i], sr.hi[i]  a vertical whisker at sample i
 function vizPlot(id, xs, series, opts = {}) {
   const cv = document.getElementById(id);
   const dpr = devicePixelRatio;
@@ -78,16 +109,33 @@ function vizPlot(id, xs, series, opts = {}) {
   const fontB = `500 ${10.5 * dpr}px ${VIZ_MONO}`;
   ctx.font = fontN;
   let y0 = opts.ymin ?? Infinity, y1 = opts.ymax ?? -Infinity;
+  // A null is a value the run did not measure: a gap in its trace, and no
+  // part of the range (Math.min(null) would read it as 0).
+  const ok = v => v !== null && v !== undefined && Number.isFinite(v);
   for (const sr of series)
-    for (const v of sr.ys) {
+    for (const v of [...sr.ys, ...(sr.hi || [])]) {
+      if (!ok(v)) continue;
       if (opts.ymin === undefined) y0 = Math.min(y0, v);
       if (opts.ymax === undefined) y1 = Math.max(y1, v);
     }
   if (opts.yfloor !== undefined) y0 = Math.max(y0, opts.yfloor);
+  // One value (a CW run's single point) has no y span either: give it +-10%
+  // of itself so the ticks read as numbers rather than one repeated label.
+  if (y1 - y0 <= 1e-9 * Math.max(1, Math.abs(y0)) &&
+      opts.ymin === undefined && opts.ymax === undefined) {
+    const half = Math.abs(y0) * 0.1 || 1;
+    y0 -= half; y1 += half;
+  }
   const pad = 0.08 * (y1 - y0) + 1e-12;
   if (opts.ymin === undefined) y0 -= pad;
   if (opts.ymax === undefined) y1 += pad;
-  const xmin = xs[0], xmax = xs[xs.length - 1];
+  let xmin = xs[0], xmax = xs[xs.length - 1];
+  // A single frequency (a CW run) has no x span: centre it in a +-2% window
+  // so the axis has ticks and the point a place.
+  if (!(xmax > xmin)) {
+    const half = Math.abs(xmin) * 0.02 || 1;
+    xmin -= half; xmax += half;
+  }
   const ml = (opts.ylabel ? 62 : 50) * dpr, mr = 8 * dpr;
   const mt = 8 * dpr, mb = 30 * dpr;
   const X = x => ml + (x - xmin) / (xmax - xmin) * (W - ml - mr);
@@ -95,8 +143,18 @@ function vizPlot(id, xs, series, opts = {}) {
   // The x-axis unit, pulled out of "f [GHz]"-style labels for the tooltip.
   const unitM = opts.xlabel && opts.xlabel.match(/\[(.*)\]/);
   const unit = unitM ? unitM[1] : '';
+  const xfmt = opts.xfmt || (x => vizFmt(x) + (unit ? ' ' + unit : ''));
+  const xtick = opts.xfmt || vizFmt;
+  const hideKey = opts.link || id;
+  const hidden = vizHiddenSet(hideKey);
+  const keyOf = sr => sr.key ?? sr.label;
+  // The legend entries' boxes, as last drawn, for the click hit test. The
+  // y axis is scaled off every trace, hidden or not, so it holds still.
+  let legendBoxes = [];
+  const allSeries = series;
 
   function render(hoverIdx) {
+    const series = allSeries.filter(sr => !hidden.has(keyOf(sr)));
     ctx.clearRect(0, 0, W, H);
     if (opts.band) {
       const b0 = X(Math.max(opts.band[0], xmin));
@@ -106,10 +164,10 @@ function vizPlot(id, xs, series, opts = {}) {
     }
     ctx.strokeStyle = VIZ_GRID; ctx.fillStyle = VIZ_INK3; ctx.lineWidth = dpr;
     ctx.font = fontN;
-    for (const x of vizTicks(xmin, xmax, 6)) {
+    for (const x of (opts.xticks || vizTicks)(xmin, xmax, 6)) {
       ctx.beginPath(); ctx.moveTo(X(x), mt); ctx.lineTo(X(x), H - mb); ctx.stroke();
       ctx.textAlign = 'center';
-      ctx.fillText(vizFmt(x), X(x), H - mb + 14 * dpr);
+      ctx.fillText(xtick(x), X(x), H - mb + 14 * dpr);
     }
     for (const y of vizTicks(y0, y1, 5)) {
       ctx.beginPath(); ctx.moveTo(ml, Y(y)); ctx.lineTo(W - mr, Y(y)); ctx.stroke();
@@ -119,26 +177,83 @@ function vizPlot(id, xs, series, opts = {}) {
     for (const sr of series) {
       ctx.strokeStyle = sr.color; ctx.lineWidth = 1.6 * dpr;
       ctx.setLineDash(sr.dash ? [5 * dpr, 4 * dpr] : []);
-      ctx.beginPath();
-      xs.forEach((x, i) => {
-        const y = Math.min(Math.max(sr.ys[i], y0), y1);
-        i ? ctx.lineTo(X(x), Y(y)) : ctx.moveTo(X(x), Y(y));
-      });
-      ctx.stroke();
+      const clampY = v => Y(Math.min(Math.max(v, y0), y1));
+      if (sr.line !== false) {
+        ctx.beginPath();
+        let pen = false;  // lifted at the start and across every gap
+        xs.forEach((x, i) => {
+          if (!ok(sr.ys[i])) { if (!sr.bridge) pen = false; return; }
+          pen ? ctx.lineTo(X(x), clampY(sr.ys[i])) : ctx.moveTo(X(x), clampY(sr.ys[i]));
+          pen = true;
+        });
+        ctx.stroke();
+      }
+      ctx.setLineDash([]);
+      if (sr.lo && sr.hi) {
+        ctx.lineWidth = dpr;
+        xs.forEach((x, i) => {
+          if (!ok(sr.lo[i]) || !ok(sr.hi[i]) || sr.hi[i] <= sr.lo[i]) return;
+          ctx.beginPath();
+          ctx.moveTo(X(x), clampY(sr.lo[i])); ctx.lineTo(X(x), clampY(sr.hi[i]));
+          ctx.stroke();
+        });
+      }
+      if (sr.marks) {
+        const r = 4 * dpr;
+        xs.forEach((x, i) => {
+          const m = sr.marks[i];
+          if (!m || !ok(sr.ys[i])) return;
+          const px = X(x), py = clampY(sr.ys[i]);
+          ctx.beginPath();
+          if (m === 'x') {
+            ctx.lineWidth = 2 * dpr;
+            ctx.moveTo(px - r, py - r); ctx.lineTo(px + r, py + r);
+            ctx.moveTo(px + r, py - r); ctx.lineTo(px - r, py + r);
+            ctx.stroke();
+            return;
+          }
+          ctx.arc(px, py, r, 0, 2 * Math.PI);
+          ctx.fillStyle = m === 'ring' ? VIZ_PLOT : sr.color;
+          ctx.fill();
+          ctx.lineWidth = (m === 'ring' ? 1.6 : 2) * dpr;
+          ctx.strokeStyle = m === 'ring' ? sr.color : VIZ_PLOT;
+          ctx.stroke();
+          ctx.strokeStyle = sr.color;
+        });
+      }
+      // A one-sample path strokes nothing: draw the sample.
+      if (xs.length === 1 && ok(sr.ys[0]) && !sr.marks) {
+        const y = Math.min(Math.max(sr.ys[0], y0), y1);
+        ctx.beginPath(); ctx.arc(X(xs[0]), Y(y), 3.5 * dpr, 0, 2 * Math.PI);
+        ctx.fillStyle = sr.color; ctx.fill();
+      }
     }
     ctx.setLineDash([]);
-    let lx = ml + 8 * dpr;
+    // The legend wraps: a four-port draws sixteen traces, and one row of
+    // them runs off the canvas and takes the last labels with it. A plot
+    // whose legend lives outside it (opts.legend false) draws none.
+    let lx = ml + 8 * dpr, ly = mt + 10 * dpr;
     ctx.textAlign = 'left';
-    for (const sr of series) {
+    legendBoxes = [];
+    for (const sr of opts.legend === false ? [] : allSeries) {
+      const w = 18 * dpr + ctx.measureText(sr.label).width + 14 * dpr;
+      if (lx > ml + 8 * dpr && lx + w > W - mr) {
+        lx = ml + 8 * dpr;
+        ly += 13 * dpr;
+      }
+      legendBoxes.push({x0: lx, x1: lx + w, y0: ly - 7 * dpr,
+                        y1: ly + 6 * dpr, key: keyOf(sr)});
+      ctx.globalAlpha = hidden.has(keyOf(sr)) ? 0.3 : 1;
       ctx.strokeStyle = sr.color; ctx.lineWidth = 2.5 * dpr;
       if (sr.dash) ctx.setLineDash([4 * dpr, 3 * dpr]);
       ctx.beginPath();
-      ctx.moveTo(lx, mt + 10 * dpr); ctx.lineTo(lx + 14 * dpr, mt + 10 * dpr);
+      ctx.moveTo(lx, ly); ctx.lineTo(lx + 14 * dpr, ly);
       ctx.stroke(); ctx.setLineDash([]);
       ctx.fillStyle = VIZ_INK2;
-      ctx.fillText(sr.label, lx + 18 * dpr, mt + 14 * dpr);
-      lx += 18 * dpr + ctx.measureText(sr.label).width + 14 * dpr;
+      ctx.fillText(sr.label, lx + 18 * dpr, ly + 4 * dpr);
+      lx += w;
     }
+    ctx.globalAlpha = 1;
     ctx.fillStyle = VIZ_INK3;
     if (opts.xlabel) {
       ctx.textAlign = 'center';
@@ -160,6 +275,7 @@ function vizPlot(id, xs, series, opts = {}) {
 
     // A marker on each series at the snapped point.
     for (const sr of series) {
+      if (!ok(sr.ys[hoverIdx])) continue;  // a gap has no point to mark
       const y = Math.min(Math.max(sr.ys[hoverIdx], y0), y1);
       ctx.beginPath();
       ctx.arc(hx, Y(y), 3 * dpr, 0, 2 * Math.PI);
@@ -171,19 +287,25 @@ function vizPlot(id, xs, series, opts = {}) {
     // a short stroke of its color; values lead (bright/bold), labels
     // follow (muted) since the reader already has the series in view.
     const lineH = 15 * dpr, padX = 8 * dpr, padY = 7 * dpr;
-    const header = vizFmt(xs[hoverIdx]) + (unit ? ' ' + unit : '');
+    const header = xfmt(xs[hoverIdx]);
+    // A bridged or marker-only series has nothing to say where it has no
+    // sample; an ordinary one still shows its gap as a dash.
+    const rows = series.filter(sr => ok(sr.ys[hoverIdx]) ||
+                                     (!sr.bridge && sr.line !== false));
+    const extra = opts.tip ? opts.tip(hoverIdx) || [] : [];
     ctx.font = fontB;
     let boxW = ctx.measureText(header).width;
     ctx.font = fontN;
-    for (const sr of series) {
+    for (const sr of rows) {
       const w = 18 * dpr + ctx.measureText(sr.label).width + 10 * dpr +
                 (() => { ctx.font = fontB;
-                         const vw = ctx.measureText(vizFmt(sr.ys[hoverIdx])).width;
+                         const vw = ctx.measureText((ok(sr.ys[hoverIdx]) ? vizFmt(sr.ys[hoverIdx]) : "—")).width;
                          ctx.font = fontN; return vw; })();
       boxW = Math.max(boxW, w);
     }
+    for (const t of extra) boxW = Math.max(boxW, ctx.measureText(t).width);
     boxW += 2 * padX;
-    const boxH = padY * 2 + lineH * (1 + series.length);
+    const boxH = padY * 2 + lineH * (1 + rows.length + extra.length);
     let bx = hx + 10 * dpr;
     if (bx + boxW > W - mr) bx = hx - 10 * dpr - boxW;
     bx = Math.max(ml, Math.min(bx, W - mr - boxW));
@@ -199,7 +321,7 @@ function vizPlot(id, xs, series, opts = {}) {
     ctx.textAlign = 'left';
     ctx.font = fontB; ctx.fillStyle = VIZ_INK;
     ctx.fillText(header, bx + padX, by + padY + lineH - 4 * dpr);
-    series.forEach((sr, k) => {
+    rows.forEach((sr, k) => {
       const ly = by + padY + lineH * (k + 2) - 4 * dpr;
       ctx.strokeStyle = sr.color; ctx.lineWidth = 2.5 * dpr;
       ctx.beginPath();
@@ -209,22 +331,36 @@ function vizPlot(id, xs, series, opts = {}) {
       ctx.font = fontN; ctx.fillStyle = VIZ_INK3; ctx.textAlign = 'left';
       ctx.fillText(sr.label, bx + padX + 18 * dpr, ly);
       ctx.font = fontB; ctx.fillStyle = VIZ_INK; ctx.textAlign = 'right';
-      ctx.fillText(vizFmt(sr.ys[hoverIdx]), bx + boxW - padX, ly);
+      ctx.fillText((ok(sr.ys[hoverIdx]) ? vizFmt(sr.ys[hoverIdx]) : "—"), bx + boxW - padX, ly);
     });
+    ctx.font = fontN; ctx.fillStyle = VIZ_INK3; ctx.textAlign = 'left';
+    extra.forEach((t, k) => ctx.fillText(
+        t, bx + padX, by + padY + lineH * (rows.length + k + 2) - 4 * dpr));
   }
   // Put the cursor at data x (null clears it) -- also what the link group
   // calls on its members, hence the range test: a linked plot ignores an
   // x it does not cover rather than pinning the cursor to an end sample.
   const showAt = x =>
       render(x === null || x < xmin || x > xmax ? null : vizNearest(xs, x));
-  const linked = vizLinkRegister(opts.link, id, showAt);
-  const moveTo = x => {
-    if (linked) for (const fn of linked.values()) fn(x);
-    else showAt(x);
-  };
+  // An unlinked plot is a group of one, keyed by its id, so a toggle can
+  // redraw it the same way.
+  const group = vizLinkRegister(hideKey, id, showAt);
+  const moveTo = x => { for (const fn of group.values()) fn(x); };
   showAt(null);
 
+  const legendAt = e => {
+    const rect = cv.getBoundingClientRect();
+    const mx = (e.clientX - rect.left) * dpr, my = (e.clientY - rect.top) * dpr;
+    return legendBoxes.find(b => mx >= b.x0 && mx < b.x1 &&
+                                 my >= b.y0 && my < b.y1);
+  };
+  cv.onclick = e => {
+    const b = legendAt(e);
+    if (b) vizToggleTraces(hideKey, [b.key], !hidden.has(b.key));
+  };
+
   cv.onpointermove = e => {
+    if (cv.style) cv.style.cursor = legendAt(e) ? 'pointer' : '';
     const rect = cv.getBoundingClientRect();
     const mx = (e.clientX - rect.left) * dpr;
     if (mx < ml || mx > W - mr) { moveTo(null); return; }

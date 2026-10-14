@@ -7,9 +7,10 @@ the scan folder and re-open days later, but the ranked rows the footprint
 chooser places from went away with the dialog, so closing the plugin meant
 re-simulating a sweep that had already been paid for.
 
-So a finished scan writes them down. One file per design's scan folder
-(``simulation/wizard/<design>/scan.json``, beside the ``cand-*`` run dirs and
-the view manifests), holding exactly what the placer needs:
+So a finished scan writes them down, in the record every flow writes
+(``emkit.sim.passfolder.save_record`` -- the coupler designer's sweep keeps its
+own the same way): one file per design's scan folder, beside the ``cand-*`` run
+dirs and the view manifests, holding exactly what the placer needs:
 
     results   run_scan's best-first rows, as ``wizard_scan._new_result``
               shapes them (values + geom + the measured numbers)
@@ -32,20 +33,26 @@ reason).
 Pure stdlib -- no wx, no pcbnew -- so a headless scan persists its results too.
 """
 
-import json
-import time
 from pathlib import Path
 from typing import NamedTuple
 
+from ..emkit.sim import passfolder
 from . import registry
 
-# The file a finished scan writes into its scan folder.
-FILE = "scan.json"
+# The file a finished scan writes into its scan folder (the core's name for it:
+# every flow's pass keeps its record under the same one).
+FILE = passfolder.RECORD
 
 # Bumped when the file's layout changes in a way an older reader would
 # misread. A file at another version is refused (there is nothing to migrate:
 # the scan behind it is still on disk, and re-running it is the fallback).
-VERSION = 1
+#
+# 2: rows carry ``f_res_matched``. A version-1 row cannot be shown beside a
+# version-2 one -- its ``f_res_ghz`` may be the sweep's deepest point rather
+# than the target's dip (measure._resonance_index's old fallback), and without
+# the flag there is no telling which, so every one of them would be labelled
+# either as a resonance it is not or as unmatched when it matched.
+VERSION = 2
 
 # The spec keys a stored scan must carry to be placeable at all -- the frame a
 # candidate is re-solved in and the frequency it was sized for. A file missing
@@ -79,20 +86,8 @@ def save(workdir, results, spec):
     Raises when the spec holds something JSON can't carry, which is a bug in
     the caller rather than something to paper over; run_scan logs it and keeps
     the finished scan."""
-    workdir = Path(workdir)
-    workdir.mkdir(parents=True, exist_ok=True)
     design = registry.resolve(spec["design"])
-    stored = dict(spec, design=design.key)
-    payload = {
-        "version": VERSION,
-        "design": design.key,
-        "when": time.strftime("%Y-%m-%d %H:%M"),
-        "spec": stored,
-        "results": list(results),
-    }
-    out = path_for(workdir)
-    out.write_text(json.dumps(payload, indent=1), encoding="utf-8")
-    return out
+    return passfolder.save_record(workdir, design.key, results, spec, VERSION)
 
 
 def load(workdir, design_key=None):
@@ -102,35 +97,27 @@ def load(workdir, design_key=None):
     version, another design, no results, or a spec too thin to place from. A
     half-understood record would place copper in a frame nobody checked, so it
     is refused with the reason; the caller says so and carries on as if no scan
-    had been saved."""
-    path = path_for(workdir)
-    if not path.is_file():
+    had been saved.
+
+    The envelope's own checks (version, design, something to read) are the
+    core's; what is added here is what a *scan* record has to carry to be
+    placeable -- the frame a candidate is re-solved in, and geometry on every
+    row."""
+    record = passfolder.load_record(workdir, VERSION, design_key)
+    if record is None:
         return None
-    try:
-        payload = json.loads(path.read_text(encoding="utf-8"))
-    except Exception as exc:
-        raise ValueError(f"{path} is not readable JSON: {exc}") from exc
-    if not isinstance(payload, dict):
-        raise ValueError(f"{path} does not hold a saved scan")
-    if payload.get("version") != VERSION:
-        raise ValueError(
-            f"{path} was written by another version of the plugin "
-            f"(format {payload.get('version')}, this one reads {VERSION})"
-        )
-    stored_key = payload.get("design")
-    if design_key is not None and stored_key != design_key:
-        raise ValueError(f"{path} holds a scan of {stored_key}, not of {design_key}")
-    spec = payload.get("spec")
-    results = payload.get("results")
-    if not isinstance(spec, dict) or not isinstance(results, list) or not results:
-        raise ValueError(f"{path} holds no scan results")
-    missing = [key for key in _REQUIRED if spec.get(key) is None]
+    missing = [key for key in _REQUIRED if record.spec.get(key) is None]
     if missing:
-        raise ValueError(f"{path} is missing {', '.join(missing)}")
-    for row in results:
+        raise ValueError(f"{record.path} is missing {', '.join(missing)}")
+    for row in record.results:
         if not isinstance(row, dict) or not isinstance(row.get("values"), dict):
-            raise ValueError(f"{path} holds a candidate with no geometry")
-    return Saved(results, _spec(spec, stored_key), str(payload.get("when") or ""), path)
+            raise ValueError(f"{record.path} holds a candidate with no geometry")
+    return Saved(
+        record.results,
+        _spec(record.spec, record.spec.get("design")),
+        record.when,
+        record.path,
+    )
 
 
 def _spec(spec, design_key):

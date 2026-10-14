@@ -16,17 +16,13 @@ env/
 .mypy_cache/
 .ruff_cache/
 
-# Machine-local make rules -- targets that are true of one machine, not of the
-# project. The Makefile picks the file up if it is there and does not miss it
-# when it isn't.
-Makefile.local
-
 # Editors
 .vscode/
 .idea/
 *.swp
 
 # OS cruft
+._*
 .DS_Store
 Thumbs.db
 

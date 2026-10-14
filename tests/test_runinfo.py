@@ -156,6 +156,33 @@ def test_read_reads_a_runs_dump():
         assert runinfo.read(d / "pcb_grid.js") is None
 
 
+def test_a_run_of_several_excitations_is_read_past_its_nested_one():
+    """A run that solves more than one port names the excitation it got to
+    as an object of its own (solver 1.40.0) -- the series is read whole, not
+    cut at that object's closing brace, and a stopped one is still partial."""
+    stopped = dict(
+        _INTERRUPTED,
+        excitation={"index": 2, "of": 4},
+        text="3850 / 33856 steps, 2.27 of 20.00 ns simulated "
+        "(interrupted in excitation 2 of 4)",
+    )
+    info = runinfo.parse(_js(stopped))
+    assert info.partial is True and info.stop == "interrupted"
+    assert info.summary() == stopped["text"]
+    assert runinfo.parse(json.dumps({"run": stopped})).steps == 3850
+
+
+def test_a_continuous_wave_run_reports_how_steady_it_got():
+    """A CW record has a steadiness rather than a ring-down -- the solver's
+    ``steadyDb`` -- and the composed line says that one."""
+    info = runinfo.parse(
+        _js(dict(_DONE, ringDownDb=None, steadyDb=-81.2, stop="steady state", text=""))
+    )
+    assert info.steady_db == -81.2 and info.ring_down_db is None
+    assert "steady -81.2 dB" in info.summary() and "(steady state)" in info.summary()
+    assert runinfo.parse(_js()).steady_db is None  # a pulse run has none
+
+
 if __name__ == "__main__":
     for name, fn in sorted(globals().items()):
         if name.startswith("test_"):

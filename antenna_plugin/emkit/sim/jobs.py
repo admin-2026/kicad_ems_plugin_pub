@@ -1,7 +1,8 @@
 """A run's state on disk, for a caller that is not waiting for it.
 
-A solve is minutes -- 429 s for a small board on a coarse mesh -- so a command
-line cannot hold one in the foreground and still be usable. ``run start``
+A solve runs from tens of seconds to many minutes, depending on the board and
+the mesh (36 s and 429 s both measured), so a command line cannot hold one in
+the foreground and still be usable. ``run start``
 returns a job id at once and the work goes on in a detached process;
 everything after that is somebody reading this file.
 
@@ -13,10 +14,15 @@ knows where ``simulation/`` is knows where this is.
 
 **One folder per run, and this is one file in it.** The id is the run's own
 timestamp, which is also the stamp its dumps are archived under, so the record
-lives in the folder holding them: ``simulation/results/<id>/job.json``, with
+lives in the folder holding them: ``simulation/<workfiles.RESULTS>/<id>/job.json``, with
 the solver's output beside it as ``run.log``. Everything one run produced is
 one directory, and the id names it -- there is nothing to look up to get from
 a job to its results, and no second place to list runs from.
+
+Everything a run is *built from* is in there too -- its config, its gerbers and
+the control file its solver polls (:func:`new_id`, docs/parallel-runs.md).
+That is what lets runs on one board overlap: they share the board, the form and
+the machine, and no file at all.
 
 The file is rewritten as the run moves on, and the last write is the one that
 says how it ended. A job whose process dies without writing that is not
@@ -28,10 +34,11 @@ Pure stdlib -- no wx, no pcbnew.
 
 import json
 import os
+import re
 import time
 from typing import NamedTuple
 
-from . import hostos, simulate
+from . import hostos, launch, simulate
 
 # What a job's record and its log are called inside the run's own folder. Fixed
 # names rather than the id again: the folder is already named by the id, and
@@ -69,7 +76,11 @@ class Job(NamedTuple):
     # back to score the reports, which is the one question a dump cannot
     # answer for itself.
     form: dict = {}
-    grid_only: bool = False
+    # What the solver is asked to do (sim.launch: FULL, GRID or CELLS), and
+    # the span a cell-size scan is zoomed into ("A:B" mm, or "" for the
+    # solver's own range).
+    mode: str = launch.FULL
+    cell_range: str = ""
     # Whether this run was asked to go through a container, when the caller
     # said so outright (`run start --docker` / `--no-docker`); None means they
     # did not, and the worker asks the machine's own preference. Carried for
@@ -81,6 +92,25 @@ class Job(NamedTuple):
     ended: float = 0.0
     error: str = ""
     phase: str = ""
+    # What the worker does with this job: ``run`` is one solve of the config
+    # in the job's own folder, and anything else is a kind the product
+    # registered (``runjob.job_kinds``) -- a designer's sweep, say. The core
+    # knows no kind but its own; it looks the others up.
+    kind: str = "run"
+    # Where the job's work happens when that is not its own folder -- a sweep
+    # runs in its designer's pass folder, where the window finds it -- or ""
+    # for a run, whose folder is the work. The record and the log stay in the
+    # job's folder either way, which is what `run status` and `run log` read.
+    workdir: str = ""
+    # What the caller would recognise this job by in a list of them -- the
+    # settings file it was started from, the knob a sweep walks -- since five
+    # runs of one board are otherwise five timestamps (``run status``).
+    label: str = ""
+    # A job of another kind's own answer, as the lines it would print -- a
+    # sweep's ranking and its winner -- since it has no one report for
+    # `results show` to read (``set_summary``). Empty for a run, whose answer
+    # is its report, and for a job that has not got as far as one.
+    summary: tuple = ()
 
     @property
     def finished(self):
@@ -90,10 +120,62 @@ class Job(NamedTuple):
         return (self.ended or time.time()) - self.started
 
 
+def set_summary(sim_dir, job_id, lines):
+    """Leave ``lines`` as job ``job_id``'s answer, re-reading the record first
+    -- the file is the exchange, and a stop may have been posted since."""
+    current = read(sim_dir, job_id)
+    if current is not None:
+        write(sim_dir, current._replace(summary=tuple(lines)))
+
+
 def directory(sim_dir, job_id):
     """This run's own folder -- its record, its log and its dumps. Named by
     ``simulate`` rather than spelled here, so the layout has one author."""
     return str(simulate.run_results_dir(sim_dir, job_id))
+
+
+def new_id(sim_dir, now=None):
+    """An id for a run about to start -- its timestamp -- and its folder, made
+    here as the claim on it.
+
+    The folder is the whole of one run: its config, its gerbers, its control
+    file, its dumps, its record and its log (docs/parallel-runs.md). Runs
+    on one board are allowed to overlap, so two started in the same second
+    would be handed the same stamp and share every one of those files, which is
+    the collision the per-run folder exists to prevent. ``os.makedirs`` without
+    ``exist_ok`` is what settles it between two processes: whoever creates the
+    directory keeps it, and the loser takes the next free second.
+
+    So an id stays a plain sortable timestamp -- which
+    :func:`simulate.result_timestamp` parses and every listing here sorts by --
+    and is late by as many seconds as there were simultaneous starts.
+    """
+    now = time.time() if now is None else now
+    while True:
+        stamp = time.strftime("%Y%m%d-%H%M%S", time.localtime(now))
+        try:
+            os.makedirs(directory(sim_dir, stamp))
+            return stamp
+        except FileExistsError:
+            now += 1
+
+
+# What an id looks like: the stamp new_id makes. Anything else names no run,
+# and joined into a path it could name a folder outside the board's.
+ID = re.compile(r"\d{8}-\d{6}")
+
+
+def id_arg(text):
+    """An argparse ``type=`` for ``--job``: a stamp, or the usage error that
+    says what one looks like."""
+    import argparse
+
+    if not ID.fullmatch(str(text)):
+        raise argparse.ArgumentTypeError(
+            f"'{text}' is not a job id — ids are the stamps run start answers "
+            "with, YYYYMMDD-HHMMSS (e.g. 20260905-162223)"
+        )
+    return text
 
 
 def path(sim_dir, job_id):
@@ -140,6 +222,8 @@ def read(sim_dir, job_id):
     except (OSError, ValueError):
         return None
     fields = {k: v for k, v in data.items() if k in Job._fields}
+    if "summary" in fields:  # a JSON list, and the record holds a tuple
+        fields["summary"] = tuple(fields["summary"])
     try:
         job = Job(**fields)
     except TypeError:

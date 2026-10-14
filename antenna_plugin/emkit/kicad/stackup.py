@@ -15,6 +15,8 @@ stackup block, so it stays unit-testable off KiCad.
 
 import re
 
+from ..numbers import finite
+
 _TOKEN = re.compile(r'"(?:[^"\\]|\\.)*"|\(|\)|[^\s()"]+')
 
 
@@ -180,3 +182,118 @@ def _layer_entry(node):
                     entry[key] = first[prop]
             return entry
     return None
+
+
+# --------------------------------------------------------------------------- #
+# Writing one, for a board that has none
+# --------------------------------------------------------------------------- #
+# The overlays KiCad lists around the copper in every stackup it writes, outer
+# to inner, as (layer, type). Named and nothing else: the plugin models a mask
+# only when a run asks for one, and then its own material pick says what it is
+# (a thickness written here would be a number nobody entered).
+_TOP = (
+    ("F.SilkS", "Top Silk Screen"),
+    ("F.Paste", "Top Solder Paste"),
+    ("F.Mask", "Top Solder Mask"),
+)
+_BOTTOM = (
+    ("B.Mask", "Bottom Solder Mask"),
+    ("B.Paste", "Bottom Solder Paste"),
+    ("B.SilkS", "Bottom Silk Screen"),
+)
+
+
+def board_block(copper_suffixes, copper_um, thickness_mm, eps_r, loss_tangent):
+    """``(block, copper names, gaps)`` for a board whose copper foils are
+    ``copper_suffixes`` (``F_Cu`` ... ``B_Cu``, top first): the foil thickness
+    in µm, and the three dielectric columns as a caller typed them -- one
+    value for every gap, or a comma-separated list with one per gap. Raises
+    ValueError naming the column that does not read."""
+    from .modfp import layer_name
+
+    copper = [layer_name(suffix) for suffix in copper_suffixes]
+    count = len(copper) - 1
+    columns = [
+        per_gap(text, what, count)
+        for text, what in (
+            (thickness_mm, "the dielectric thickness"),
+            (eps_r, "the permittivity"),
+            (loss_tangent, "the loss tangent"),
+        )
+    ]
+    gaps = list(zip(*columns))
+    if not copper_um or copper_um <= 0:
+        raise ValueError(f"the copper thickness must be positive (got {copper_um})")
+    return stackup_sexpr(copper, copper_um / 1000, gaps), copper, gaps
+
+
+def per_gap(text, what, count):
+    """``text`` as ``count`` positive numbers: one value stated for every gap,
+    or a comma-separated list with one per gap."""
+    values = [finite(part) for part in str(text).split(",")]
+    if None in values:
+        raise ValueError(f"{what} '{text}' is not a number or a list of them")
+    if any(v <= 0 for v in values):
+        raise ValueError(f"{what} must be positive (got {text})")
+    if len(values) == 1:
+        return values * count
+    if len(values) != count:
+        raise ValueError(
+            f"{what} lists {len(values)} values; this board has {count} dielectric "
+            "gap(s) — give one value for all of them, or one per gap"
+        )
+    return values
+
+
+def stackup_sexpr(copper, copper_mm, gaps):
+    """A ``(stackup ...)`` block, in the shape KiCad writes one, for a board
+    whose copper foils are ``copper`` (file names, top first: ``F.Cu``,
+    ``In1.Cu`` ... ``B.Cu``), each ``copper_mm`` thick, with ``gaps`` -- one
+    ``(thickness_mm, eps_r, loss_tangent)`` per dielectric between two foils,
+    top first.
+
+    Every number is the caller's; nothing is filled in. The overlays are named
+    without a thickness for the reason ``_TOP`` gives."""
+    if len(gaps) != len(copper) - 1:
+        raise ValueError(
+            f"{len(copper)} copper layers have {len(copper) - 1} dielectric "
+            f"gaps between them, and {len(gaps)} were given"
+        )
+    lines = ["(stackup"]
+    lines += _overlays(_TOP)
+    for i, name in enumerate(copper):
+        lines += [f'\t(layer "{name}"', '\t\t(type "copper")']
+        lines += [f"\t\t(thickness {copper_mm:g})", "\t)"]
+        if i < len(gaps):
+            mm, eps, tand = gaps[i]
+            lines += [f'\t(layer "dielectric {i + 1}"', '\t\t(type "core")']
+            lines += [f"\t\t(thickness {mm:g})", f"\t\t(epsilon_r {eps:g})"]
+            lines += [f"\t\t(loss_tangent {tand:g})", "\t)"]
+    lines += _overlays(_BOTTOM)
+    lines += ['\t(copper_finish "None")', "\t(dielectric_constraints no)", ")"]
+    return "\n".join(lines)
+
+
+def _overlays(layers):
+    out = []
+    for name, kind in layers:
+        out += [f'\t(layer "{name}"', f'\t\t(type "{kind}")', "\t)"]
+    return out
+
+
+def with_stackup(text, block):
+    """The board file ``text`` with ``block`` as the first thing in its
+    ``(setup ...)``. Refused for a board that already states a stackup --
+    editing one is Board Setup's job, not a text splice's -- and for a file
+    with no setup block to put it in."""
+    if _stackup_block(text) is not None:
+        raise ValueError(
+            "this board already has a physical stackup — change it in KiCad "
+            "(Board Setup > Physical Stackup) rather than here"
+        )
+    m = re.search(r"^([ \t]*)\(setup[ \t]*\n", text, re.MULTILINE)
+    if not m:
+        raise ValueError("the board file has no (setup ...) block to put a stackup in")
+    indent = m.group(1) + "\t"
+    body = "\n".join(indent + line for line in block.splitlines())
+    return text[: m.end()] + body + "\n" + text[m.end() :]

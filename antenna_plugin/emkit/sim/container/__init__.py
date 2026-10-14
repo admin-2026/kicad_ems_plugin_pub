@@ -27,9 +27,12 @@ reading, because they are the ones with no host in them:
     enginepath  where the engine is, for a process KiCad started rather than a
              shell (a window's PATH is not a terminal's)
     image    what the image is called, what it records, what is staged into it
+    recipe   the Dockerfile a project may keep beside its board, which is that
+             project's opt-in to an image of its own
     runtime  one run's invocation: mounts, uid, container name, the build
     probe    is it ready, and if not what to do about it (a Status with a
              remedy on it, which every frontend prints rather than rewording)
+    shell    a project's kept, interactive container (``<product>-agent docker``)
     build    the slow one: building the image and removing it, streamed line
              by line so a frontend can show minutes happening
 
@@ -44,16 +47,19 @@ worth recording before an engine is installed and worth keeping after one is
 removed.
 """
 
-from . import build, cmd, enginepath, image, probe, runtime
+from . import build, cmd, enginepath, image, probe, recipe, runtime, shell
 from .build import build as image_build
 from .build import remove as image_remove
 from .probe import (
     DENIED,
+    INSIDE,
     KICAD_OLDER,
     NO_DAEMON,
     NO_DOCKER,
     NO_IMAGE,
+    NO_PROJECT_IMAGE,
     READY,
+    RECIPE_CHANGED,
     STALE,
     Status,
     status,
@@ -61,11 +67,14 @@ from .probe import (
 
 __all__ = [
     "DENIED",
+    "INSIDE",
     "KICAD_OLDER",
     "NO_DAEMON",
     "NO_DOCKER",
     "NO_IMAGE",
+    "NO_PROJECT_IMAGE",
     "READY",
+    "RECIPE_CHANGED",
     "STALE",
     "Status",
     "build",
@@ -75,6 +84,8 @@ __all__ = [
     "image_build",
     "image_remove",
     "probe",
+    "recipe",
     "runtime",
+    "shell",
     "status",
 ]

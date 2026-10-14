@@ -47,6 +47,30 @@ PCM_ID = "com.github.admin-2026.kicad-ems-plugin-pub"
 # material somebody saved.
 CONFIG_DIR = "kicad-antenna-designer"
 
+# What this flow calls its files in the board's ``simulation`` folder: the
+# saved form, the runner's config, the gerbers, the results, the viewer. One
+# board's folder is written into by every plugin installed on the machine, and
+# a shared name there is one window overwriting the other's saved form, or a
+# second run rewriting the config a solver is reading and emptying the gerber
+# directory under it. The base names live in ``emkit.workfiles``; a product
+# declares the prefix in front of them.
+#
+# This one is empty because this flow shipped first, under the bare names, and
+# everything already beside a user's board is spelled that way. The other
+# product takes a prefix of its own (tests/test_products.py keeps them apart).
+WORK_PREFIX = ""
+
+# What this flow's drawings on the board are called: every footprint and group
+# it places wears this in front of its name (``AntennaFeedMarker``,
+# ``AntennaPreview``, ``AntennaAreaMarker``). One prefix rather than a field per
+# drawing, because the rule is about the *namespace*: both windows may be open
+# on one board, and a run reads its ports off footprints by name -- a shared
+# name is one flow simulating the other's ports, or clearing its sketch.
+# Everything already on a user's board is spelled this way, so this one cannot
+# change; a second product picks its own (tests/test_products.py holds them
+# apart, emkit/tests/test_isolation.py holds every drawing to its product's).
+MARKER_PREFIX = "Antenna"
+
 # The solver this product drives -- the stem of it. ``binaries/<BINARY>/`` in
 # the repository, flattened to ``binaries/`` inside an install, where every
 # machine's build sits side by side under a name that says which
@@ -62,15 +86,25 @@ BINARY = "monopole"
 # move together), so a declaration cannot be more wrong than a probe is slow.
 # ``tools/binary_sync.py`` checks it against the build it copies, which is the
 # one moment a machine can actually ask.
-BINARY_VERSION = "1.28.1"
+BINARY_VERSION = "1.70.0"
 
 # The two dumps a run writes, without their extension: the results the report
 # page draws, and the lattice ``--grid-only`` produces on its own.
 DUMPS = ("pcb_data", "pcb_grid")
 
+# What ``--cell-scan`` writes instead of either of those (solver 1.67.0+): the
+# board planned at a range of cell sizes, nothing solved (emkit.cellsize.scan).
+CELLSCAN_DUMP = "pcb_cellscan"
+
 # The viewer page that draws the first of those (emkit/viewer/). The grid's is
 # grid.html for every flow -- a lattice is a lattice.
 REPORT_PAGE = "report.html"
+
+# What the wave animation records on a fresh form (emkit.choices.WAVE_FIELD /
+# WAVE_REGION; Advanced > Animation changes it): the electric field's strength
+# in the whole space around the board -- an antenna's radiation, in 3D.
+WAVE_FIELD = "e"
+WAVE_REGION = "volume"
 
 # The 24x24 toolbar glyph, beside this module in the installed package.
 ICON = "icon.png"

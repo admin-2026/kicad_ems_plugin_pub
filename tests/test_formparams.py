@@ -57,11 +57,21 @@ def test_a_starter_form_makes_a_whole_set_of_run_parameters():
     assert params["metal_layers"] == [{"sigma": 58e6}, {"sigma": 58e6}]
     assert params["substrate_layers"] == [None]  # "from board stackup"
     assert params["feed_layer"] == "F_Cu"
+    assert params["wave"] is False  # the animation is a tick, off by default
+    assert formparams.params(_form(wave="true"))["wave"] is True
 
 
 def test_every_parameter_it_produces_is_a_knob_the_writer_knows():
-    """A key the config never reads would be a form field typed into a void."""
+    """A key the config never reads would be a form field typed into a void.
+
+    The writer is *this flow's* -- a knob one runner has and the other does not
+    (how many ports a sweep drives) is declared by the flow's own writer
+    subclass, which is the seam the core leaves it, so the check reads the
+    subclass's defaults rather than only the shared ones."""
     known = set(config.ConfigWriter.DEFAULTS)
+    for obj in vars(load("config")).values():
+        if isinstance(obj, type) and issubclass(obj, config.ConfigWriter):
+            known.update(obj.DEFAULTS)
     known.update(("feed_layer", "metal_layers", "substrate_layers", "mask_material"))
     for key in formparams.params(_form()):
         assert key in known, f"{key} is not a config knob"
@@ -81,13 +91,17 @@ def test_an_advanced_field_wins_over_a_flow_that_writes_the_same_knob():
     the Advanced pane over it, then the pass. Where both spell one config key,
     the pane is the last word -- as it is on screen.
 
+    Only where the pane still asks: a flow that states a knob on its own form
+    keeps it off the pane entirely (``options.form_owns``), and then there is
+    no second field to win.
+
     ``port_resistance`` is the exception and has its own tests below: what the
     solver normalizes S11 to cannot quietly differ from what the verdicts are
     labelled with, so there a disagreement is refused instead."""
     form = _form()
     filled = {
         key: "1.5"
-        for key, _label, _hint in options.ADV_FIELDS
+        for key, _label, _hint in options.adv_fields()
         if key in formparams.params(form) and key != "port_resistance"
     }
     for key, value in filled.items():
@@ -159,8 +173,18 @@ def test_a_key_a_form_never_held_means_what_a_fresh_form_holds():
     del form["copper_cells"]
     params = formparams.params(form)
     assert params["mesh_nudge"] is config.ConfigWriter.DEFAULTS["mesh_nudge"]
-    fresh = options.SPEED_PRESETS[options.SPEED_DEFAULT]
-    assert params["copper_cells"] == fresh.copper_cells
+    assert params["copper_cells"] == config.ConfigWriter.DEFAULTS["copper_cells"]
+
+
+def test_copper_cells_no_longer_decides_the_speed_stop():
+    """Six stops, none of them a cell size: a form at the default stop reads as
+    that stop whatever its cells-across-driven-copper says -- the 1 that used
+    to be the fastest stop included."""
+    assert len(options.SPEED_PRESETS) == 6
+    assert formparams.preset_index(formparams.defaults()) == options.SPEED_DEFAULT
+    for cells in ("1", "2", "5"):
+        form = dict(formparams.defaults(), copper_cells=cells)
+        assert formparams.preset_index(form) == options.SPEED_DEFAULT
 
 
 def test_the_time_row_is_two_keys_and_auto_is_the_ring_down():
@@ -187,6 +211,22 @@ def test_a_custom_pick_takes_the_fields_typed_beside_it():
         _form(
             **{
                 "materials.sub0.choice": "Custom…",
+                "materials.sub0.eps": "3.0",
+                "materials.sub0.tand": "0.001",
+            }
+        )
+    )
+    assert params["substrate_layers"] == [{"eps": 3.0, "loss_tangent": 0.001}]
+
+
+def test_a_hand_typed_custom_pick_may_spell_the_ellipsis_with_three_dots():
+    """A form is written on a keyboard that has no `…` key, and the sentinel
+    is the one pick whose numbers are in the file -- so `Custom...` is that
+    pick rather than "no longer a saved substrate"."""
+    params = formparams.params(
+        _form(
+            **{
+                "materials.sub0.choice": "Custom...",
                 "materials.sub0.eps": "3.0",
                 "materials.sub0.tand": "0.001",
             }
@@ -242,7 +282,6 @@ def test_the_coating_is_off_until_a_form_asks_for_it():
         mur=formparams.bool_str(top.boundary == "mur"),
         conformal=formparams.bool_str(top.conformal),
         adaptive=formparams.bool_str(top.adaptive),
-        copper_cells=str(top.copper_cells),
     )
     assert formparams.params(at_top)["include_mask"] is False
 
@@ -271,6 +310,104 @@ def test_an_empty_file_is_not_a_form():
         assert False, "expected RuntimeError"
     except RuntimeError as exc:
         assert "no settings" in str(exc)
+
+
+def test_a_layer_name_is_read_in_either_of_kicads_spellings():
+    """KiCad's GUI says F.Cu and its API F_Cu; a hand-written settings file
+    may use either, and both reach the run as the one the config compares."""
+    modfp = load("emkit.kicad.modfp")
+    assert modfp.layer_suffix("In1.Cu") == modfp.layer_suffix(" In1_Cu ") == "In1_Cu"
+    port = load("emkit.agent.verbs.port")
+    assert port.user_layer_n("User.3") == port.user_layer_n("User_3") == 3
+
+
+def test_the_core_records_the_dielectric_next_to_the_feeds_foil():
+    """The core's slice (a flow may override it, as an antenna does): under
+    the foil, except the bottom one, which has no dielectric under it (the
+    runner's WAVE-003)."""
+    writer = config.ConfigWriter(
+        {"copper": [("F_Cu", "f.gbr"), ("B_Cu", "b.gbr")]},
+        {},
+        {"wave": True, "wave_field": "ez", "wave_region": "board"},
+    )
+    assert writer.wave_extra("F_Cu") == (("wave", "ez under F_Cu"),)
+    assert writer.wave_extra("B_Cu") == (("wave", "ez over B_Cu"),)
+    # The runner's own regions take no layer.
+    writer.p.update(wave_field="e", wave_region="volume")
+    assert writer.wave_extra("B_Cu") == (("wave", "e volume"),)
+    writer.p["wave"] = False
+    assert writer.wave_extra("F_Cu") == ()
+
+
+def test_a_board_slice_may_name_any_dielectric_gap_of_the_board():
+    """On a multi-layer board the slice can go through any gap between two
+    foils -- named by the copper above it, written `under` that copper --
+    and naming the bottom foil, which has nothing under it, is refused before
+    a run is prepared (the runner's WAVE-003)."""
+    copper = [(n, f"{n}.gbr") for n in ("F_Cu", "In1_Cu", "In2_Cu", "B_Cu")]
+    params = {"wave": True, "wave_field": "ez", "wave_region": "board"}
+    writer = config.ConfigWriter(
+        {"copper": copper}, {}, dict(params, wave_layer="In1_Cu")
+    )
+    assert writer.wave_extra("F_Cu") == (("wave", "ez under In1_Cu"),)
+    assert writer.wave_problem() is None
+    writer.p["wave_layer"] = "B_Cu"
+    assert "F_Cu, In1_Cu, In2_Cu" in writer.wave_problem()
+    writer.p["wave_region"] = "volume"  # a layer only matters inside the board
+    assert writer.wave_problem() is None
+    # The form reads a KiCad spelling, and blank is the feed's own side.
+    assert formparams.params(_form(wave_layer="In1.Cu"))["wave_layer"] == "In1_Cu"
+    assert formparams.params(_form())["wave_layer"] == ""
+
+
+def test_the_animation_memory_is_a_gigabyte_unless_the_form_says():
+    copper = [("F_Cu", "f.gbr"), ("B_Cu", "b.gbr")]
+    writer = config.ConfigWriter({"copper": copper}, {}, {"wave": True})
+    assert writer.wave_budget()[-1] == "wave_budget_mb: 1024.0"
+    writer.p["wave"] = False
+    assert writer.wave_budget() == []  # nothing recorded, nothing written
+
+
+def test_the_animation_picks_are_values_and_its_memory_a_positive_number():
+    """A fresh form records what the product starts on; a pick this list no
+    longer offers is that default, not its neighbour; a blank memory field is
+    left to the runner and anything that is not a positive number is refused
+    by name."""
+    params = formparams.params(_form())
+    assert params["wave_field"] == choices.WAVE_FIELD.default
+    assert params["wave_region"] == choices.WAVE_REGION.default
+    assert "wave_budget_mb" not in params
+    params = formparams.params(
+        _form(wave_field="hz", wave_region="gone", wave_budget_mb="64")
+    )
+    assert params["wave_field"] == "hz"
+    assert params["wave_region"] == choices.WAVE_REGION.default
+    assert params["wave_budget_mb"] == 64.0
+    for bad in ("0", "-5", "lots", "inf"):
+        try:
+            formparams.params(_form(wave_budget_mb=bad))
+            raise AssertionError(f"expected a refusal: {bad}")
+        except RuntimeError as exc:
+            assert "Animation memory" in str(exc)
+
+
+def test_touchstone_is_a_tick_on_by_default():
+    assert formparams.params(_form())["output_snp"] is True
+    assert formparams.params(_form(output_snp="false"))["output_snp"] is False
+
+
+def test_a_one_port_excitation_is_a_pick_the_pulse_by_default():
+    """What a one-port flow reads (its runjob calls it): the pick's value, and
+    a kind this build does not offer is the default, as with every list."""
+    for saved, kind in (("cw", "cw"), ("", "pulse"), ("sine", "pulse")):
+        assert formparams.excitation({"excitation": saved}, {}) == {"excitation": kind}
+
+
+def test_auto_time_says_what_it_waits_for():
+    label = choices.time_auto_label
+    assert label([]) == label(["pulse"]) == "Auto (ring-down)"
+    assert label(["cw"]) == "Auto (steady state)"
+    assert label(["cw", "pulse"]) == "Auto (ring-down / steady state)"
 
 
 if __name__ == "__main__":

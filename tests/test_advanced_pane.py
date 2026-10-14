@@ -20,6 +20,7 @@ sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent))
 import wx_stub  # noqa: F401,E402  (installs wx / pcbnew)
 from bare_package import load, run_module_tests  # noqa: E402
 
+airfaces = load("emkit.airfaces")
 choices = load("emkit.choices")
 options = load("emkit.options")
 theme = load("emkit.gui.theme")
@@ -28,6 +29,7 @@ marker = load("emkit.gui.sections.marker")
 area = load("gui.sections.area")
 registry = load("design.registry")
 config = load("config")
+settingsdoc = load("emkit.settingsdoc")
 wx = wx_stub.wx
 _SIZER = type(wx.BoxSizer())
 
@@ -39,8 +41,21 @@ class _Form:
         pass
 
 
+class _CellSize:
+    """The Cell size section: the pane registers its field as ``cell_mm`` and
+    re-captions it when the ceiling is edited."""
+
+    def __init__(self):
+        self.field = wx.TextCtrl()
+        self.field.SetToolTip(theme.tip_with_key("cell_mm"))  # as the real one
+        self.refreshes = 0
+
+    def refresh(self, *args):
+        self.refreshes += 1
+
+
 class _Speed:
-    """The Speed/accuracy slider: the pane binds every optimization widget to
+    """The Speed / optimization slider: the pane binds every optimization widget to
     its override handler, which is what snaps the slider to "Custom"."""
 
     def __init__(self):
@@ -71,6 +86,7 @@ class _Page:
         self.scroll = object()
         self.form = _Form()
         self.speed = _Speed()
+        self.cell_size = _CellSize()
         self.feed_section = feed_section
         self.wrapped = []
 
@@ -145,9 +161,24 @@ def _boxes(section):
 def test_every_group_gets_its_box():
     # One titled box per group, in the order the pane builds them; nothing is
     # dropped on the way from the table to the layout.
+    # The one exception is the base cell, whose field is the Cell size
+    # slider's box under Speed / optimization -- and the pane draws no box for it.
     titles = _boxes(_section(_MarkerSection()))
-    for group in options.ADV_GROUPS.values():
-        assert group.title in titles, group.title
+    for key, group in options.ADV_GROUPS.items():
+        assert (group.title in titles) == (key != "cell"), group.title
+
+
+def test_the_cell_field_is_the_slider_s_box_and_the_ceiling_a_mesh_field():
+    feed = _MarkerSection()
+    section = _section(feed)
+    assert section.adv["cell_mm"] is section.page.cell_size.field
+    section.page.cell_size.field.ChangeValue("0.3")
+    params = {}
+    section.contribute(params)
+    assert params["cell_mm"] == 0.3
+    before = section.page.cell_size.refreshes
+    section.adv["cell_max_mm"].type("0.4")
+    assert section.page.cell_size.refreshes > before
 
 
 def test_every_field_lands_in_exactly_one_group():
@@ -224,7 +255,7 @@ def test_a_pick_that_no_longer_exists_restores_the_default():
 
 
 # The pane's knobs that are not a typed field, each one config key: the pickers,
-# the narrow copper-cells box, the toggles the speed slider drives (two of them
+# the Auto copper-cells box, the toggles the speed slider drives (two of them
 # under a label that reads the other way round -- "Skip in-plane feature
 # refinement" is refine_xy off, "Mur boundary" is boundary: mur) and the toggles
 # that stand alone. None of these has a placeholder to carry its key, so they
@@ -242,6 +273,7 @@ _KEYED_WIDGETS = (
     "output_json",
     "refine_adaptive",
     "feed_snap_to_center",
+    "auto_rotate",
     "ground_check",
 )
 
@@ -253,7 +285,9 @@ def test_every_field_s_box_says_its_default_and_its_config_key():
     section = _section(_MarkerSection())
     for key, label, hint in options.ADV_FIELDS:
         shown = section.adv[key].GetHint()
-        if key in _LABELLED_FIELDS:  # its key is beside the field, not in it
+        if key in _SLIDER_FIELDS:  # the slider's box says the Auto cell
+            continue
+        if key in _FACE_KEYS:  # the key is beside the field, not in it
             assert shown == hint, f"{label}: {shown}"
             continue
         assert shown == theme.hint_with_key(hint, key), f"{label}: {shown}"
@@ -263,20 +297,32 @@ def test_every_field_s_box_says_its_default_and_its_config_key():
         assert shown.endswith(f"[{key}]"), f"{label}: {shown}"
 
 
-# The fields whose key is a label of their own rather than part of their
-# placeholder: the Cell size pair, which is stacked under its labels (the two
-# fields share one row, so there is a permanent label to hang the key on and
-# saying it twice on one field would only crowd it).
-_LABELLED_FIELDS = ("cell_mm", "cell_max_mm")
+# The field that is not the pane's: the base cell is the Cell size slider's
+# box, whose key is on the label beside it and whose placeholder is the cell
+# Auto resolved to (gui.sections.cellslider).
+_SLIDER_FIELDS = ("cell_mm",)
+# The six air faces: their grid names the block in its header and the faces on
+# each row, so the placeholder says only what a blank face is.
+_FACE_KEYS = tuple(key for key, _label, _hint in airfaces.FACE_FIELDS)
 
 
-def test_the_cell_size_fields_say_their_keys_beside_them():
-    # The exemption above is only sound while the keys really are on the box:
-    # a field that says its key nowhere breaks the link between a solver
-    # message and the widget that set it.
-    shown = _labels(_section(_MarkerSection()).cell.sizer)
-    for key in _LABELLED_FIELDS:
-        assert theme.key_text(key) in shown, key
+def test_the_air_faces_say_their_block_and_faces_beside_them():
+    # The same exemption for the face grid: the block once, over the grid,
+    # and each axis's two faces on its row -- together the dotted key.
+    shown = " ".join(_labels(_section(_MarkerSection()).air.sizer))
+    assert theme.key_text(airfaces.BLOCK) in shown
+    for face, _where in airfaces.FACES:
+        assert face in shown, face
+
+
+def test_the_air_box_holds_the_margin_and_the_faces_it_overrides():
+    # One box: the margin every face takes and the six that override it, so
+    # a reader finds the override beside what it overrides.
+    section = _section(_MarkerSection())
+    assert options.ADV_GROUPS["air"].title in _boxes(section)
+    for key, _label, _hint in airfaces.FIELDS:
+        assert key in section.adv, key
+    assert "margin_mm" not in [k for k, _l, _h in options.ADV_GROUPS["mesh"].fields]
 
 
 def test_a_filled_field_still_names_its_key_on_the_tooltip():
@@ -296,6 +342,28 @@ def test_every_other_knob_shows_the_config_key_it_writes():
     for key in _KEYED_WIDGETS:
         assert theme.key_text(key) in shown, f"no widget shows {key}"
         assert key in config.AntennaConfig.DEFAULTS, f"{key} is not a config knob"
+
+
+# The two ticks named for the way round they run rather than for their key.
+_TICK_KEYS = {"no_refine_xy": "refine_xy", "mur": "boundary"}
+
+
+def test_every_knob_s_tooltip_is_its_settings_reference_entry():
+    # What a knob does is said once, in the settings reference, and the window
+    # hovers that row (emkit.settingsdoc) -- not "Writes cell_mm in the run's
+    # config", which says where the number goes and nothing about what it does.
+    feed = _feed_section()
+    section = _section(feed)
+    ctrls = dict(section.adv)
+    ctrls.update(section.picks)
+    for name in advanced.AdvancedSection._TOGGLES:
+        ctrls[_TICK_KEYS.get(name, name)] = getattr(section, name)
+    ctrls["copper_cells"] = section.copper_cells
+    ctrls[marker.LAYER_KEY] = feed.marker_layer
+    for key, ctrl in ctrls.items():
+        entry = settingsdoc.tip(key)
+        assert entry, f"the settings reference has no row for {key}"
+        assert ctrl.tooltip.startswith(entry), key
 
 
 def test_the_mesh_toggles_default_to_the_writer_s_defaults():
@@ -329,55 +397,8 @@ def test_the_bool_toggles_round_trip_through_the_shared_form():
         assert getattr(section, name).GetValue() is False, name
 
 
-def _caption(section):
-    """What the Cell size box currently says about its two fields."""
-    return section.cell._caption.GetLabel()
-
-
-def test_the_cell_size_box_re_captions_on_every_keystroke():
-    # The pair's four combinations mean four different things, so the sentence
-    # under them is the control's real output -- a field that didn't re-caption
-    # would leave the box asserting the state before the edit.
-    section = _section(_MarkerSection())
-    # An untouched pair says nothing, and the empty label is out of the layout
-    # rather than holding open the gap it would occupy.
-    assert _caption(section) == "" and section.cell._caption.shown is False
-    section.adv["cell_max_mm"].type("0.2")
-    assert "refined to 0.2 mm" in _caption(section)
-    assert section.cell._caption.shown is True
-    section.adv["cell_mm"].type("0.1")
-    assert "Mesh at 0.1 mm" in _caption(section)
-    # An empty range says so where it is typed, not after a run is prepared.
-    section.adv["cell_mm"].type("0.4")
-    assert "empty range" in _caption(section)
-
-
-def test_the_re_mesh_tick_re_captions_the_cell_size_box():
-    # It decides what an over-budget lattice does, which is half of what the
-    # pair means: with an explicit cell and this off, the ceiling bounds
-    # nothing at all.
-    section = _section(_MarkerSection())
-    section.adv["cell_mm"].type("0.2")
-    section.adv["cell_max_mm"].type("0.5")
-    assert "may coarsen inside that range" in _caption(section)
-    section.mesh_fit_cell.click(False)
-    assert "binds nothing here" in _caption(section)
-
-
-def test_a_restored_cell_size_re_captions_itself():
-    # restore() writes the fields with ChangeValue, which fires no EVT_TEXT --
-    # the caption would otherwise still describe the fields it replaced.
-    section = _section(_MarkerSection())
-    section.adv["cell_max_mm"].type("0.2")
-    saved = section.snapshot()
-    section.adv["cell_max_mm"].type("")
-    assert _caption(section) == ""
-    section.restore(saved)
-    assert "refined to 0.2 mm" in _caption(section)
-
-
 def test_the_optimization_widgets_snap_the_speed_slider():
-    # Every widget the Speed/accuracy slider drives has to report a hand edit,
+    # Every widget the Speed / optimization slider drives has to report a hand edit,
     # or the caption would go on claiming a preset the toggles no longer match.
     section = _section(_MarkerSection())
     page = section.page

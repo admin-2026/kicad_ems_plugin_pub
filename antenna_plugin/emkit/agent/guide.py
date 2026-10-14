@@ -80,7 +80,7 @@ def sections():
     are not a wire format. ``--json`` hands back the rendered page, so nothing
     downstream parses this and nothing has to keep it stable.
     """
-    return (
+    written = (
         ("", preamble()),
         ("The settings file, key by key", form_keys()),
         ("What a picked value may be", form_options()),
@@ -88,19 +88,30 @@ def sections():
         ("The verbs", verb_table()),
         ("Where this plugin's code is", code_map()),
     ) + product_sections()
+    # The placeholders are the *page's*, not the preamble's: a product's own
+    # section spells the command in its examples for the same reason the
+    # preamble does, and may no more name the shortcut than the core may
+    # (``runjob.guide_sections``). So the substitution is the last thing that
+    # happens to every section, wherever it was written.
+    return tuple((title, _substitute(body)) for title, body in written)
 
 
 def preamble():
-    """``guide.md`` with this product's facts written into it."""
+    """``guide.md``. Its placeholders are filled in with the rest of the
+    page's (see :func:`sections`)."""
     with open(PREAMBLE, encoding="utf-8") as page_file:
-        text = page_file.read()
+        return page_file.read().strip()
+
+
+def _substitute(text):
+    """One section with this install's own facts written into it."""
     for token, value in _substitutions():
         text = text.replace(token, value)
-    return text.strip()
+    return text
 
 
 def _substitutions():
-    """What the preamble's placeholders stand for on this install.
+    """What the page's placeholders stand for on this install.
 
     The same ``{{token}}`` convention ``tools/assemble.py`` uses on the help
     pages, on purpose, so a reader of either file recognises the other's --
@@ -108,12 +119,22 @@ def _substitutions():
     a help page is not.
     """
     from ... import product
+    from .. import settings, workfiles
     from ..sim import simulate
-    from . import shim
+    from . import shim, verbs
 
     return (
         ("{{product}}", product.NAME),
         ("{{command}}", shim.STEM),
+        # The two files beside a board that a caller is pointed at by name.
+        # Both are this product's own, because two plugins on one board would
+        # otherwise write the same file (settings.FILENAME, simulate.CONFIG_FILE).
+        ("{{settings}}", settings.FILENAME),
+        ("{{config}}", simulate.CONFIG_FILE),
+        # And the folder the runs land in, prefixed the same way: a page that
+        # spelled `results/` would name the antenna flow's folder on every
+        # product (workfiles.RESULTS).
+        ("{{results}}", workfiles.RESULTS),
         # The shortcut as a path and the interpreter baked into it: what a
         # shell that cannot find the *name* still has (a POSIX shell on
         # Windows, where PATH is registered for cmd and the extension is
@@ -122,6 +143,11 @@ def _substitutions():
         ("{{python}}", shim.interpreter()),
         ("{{launcher}}", shim.LAUNCHER),
         ("{{dump}}", simulate.DUMPS[simulate.REPORT]),
+        # Off the verbs' own WRITES, so a new writer is named without an edit.
+        (
+            "{{board-writers}}",
+            ", ".join(f"`{name}`" for name in verbs.board_writers()),
+        ),
     )
 
 
@@ -164,6 +190,7 @@ def catalog_entries():
     for which ones there are, so a kind added tomorrow is on this page the day
     it lands and nothing here can go stale.
     """
+    from ..userlib.catalog import SavedCatalog
     from ..userlib.store import NAME
 
     lines = [
@@ -171,7 +198,9 @@ def catalog_entries():
         "table that name is looked up in. Each kind is a built-in list plus\n"
         "whatever the user saved from that picker, and the saved half is a JSON\n"
         "file of *theirs* rather than a project's, so one copy serves every board\n"
-        f"on this machine. The rows marked `{SAVED}` are the ones in the file:",
+        f"on this machine. The rows marked `{SAVED}` are the ones in the file.\n"
+        f"A name is matched exactly, with one exception: `{SavedCatalog.CUSTOM}`\n"
+        "may be typed with three dots, since a form is written on a keyboard:",
         "",
     ]
     for kind in saved_kinds():
@@ -284,10 +313,36 @@ def _number_text(value):
 SHARED_NOTES = {
     "time": "how long to step for, in ns (read only when time_auto is false)",
     "copper_cells": "cells across the driven copper, a whole number from 1 to 5",
-    "feed_layer": "the copper layer the feed sits on, a KiCad layer name (F.Cu)",
+    "feed_layer": (
+        "the copper layer the feed sits on, a KiCad layer name (F_Cu — F.Cu "
+        "is read the same, as is every layer name in the file)"
+    ),
     "output_json": (
         "also write the run's numbers as bare JSON beside the browser dump — "
-        "turn this on to read a run back with anything but the report page"
+        "`run start` turns this on for every run it starts, whatever the form "
+        "says, so it only governs a run started from the window"
+    ),
+    "output_snp": (
+        "also write the S-parameters as Touchstone beside the dump, "
+        "<flow>.s<N>p for N ports (+ a mixed-mode one with differential "
+        "pairs), on by default -- written only with a finite port resistance "
+        "and every port driven, else the run's notes say why. "
+        "`results show` lists them"
+    ),
+    "wave": (
+        "record the wave animation -- wave_field, where wave_region says -- "
+        "written beside the dump as <flow>_wave*.js and drawn by the viewer's "
+        "wave.html (`results show` lists them). Costs memory, not solves"
+    ),
+    "wave_budget_mb": (
+        "the memory the animation's frames may take, in MB (blank = 1024); a "
+        "ceiling, not an allocation -- a recording that fills it keeps the "
+        "frames it has"
+    ),
+    "wave_layer": (
+        "for wave_region: board, which dielectric the slice goes through: a "
+        "copper layer name (F_Cu, In1_Cu ...) for the gap under it, any but "
+        "the bottom one; blank = the one next to the feed's copper"
     ),
 }
 
@@ -307,11 +362,11 @@ def key_notes():
     """
     from ... import runjob
     from .. import choices
-    from ..options import ADV_FIELDS
+    from ..options import adv_fields, adv_key
 
     notes = dict(SHARED_NOTES)
-    for key, label, hint in ADV_FIELDS:
-        notes["adv." + key] = f"{label} — {hint}" if hint else label
+    for key, label, hint in adv_fields():
+        notes[adv_key(key)] = f"{label} — {hint}" if hint else label
     for pick in choices.pickers():
         notes[pick.key] = pick.label
     notes.update(runjob.form_notes())
@@ -336,11 +391,14 @@ def form_keys():
     form = dict(formparams.defaults())
     form.update(runjob.form_starter())
     lines = [
-        "A form is flat: one `key: value` per line, `#` comments ignored, no\n"
-        "nesting anywhere. A blank value means the runner's own automatic one\n"
-        "-- which is what every `adv.` field is for -- and a bool is\n"
-        "`true`/`false`. These are the keys, with what a fresh form holds and,\n"
-        "after the `#`, what the key is and the unit it is in:",
+        "A form is flat: one `key: value` per line, no nesting anywhere. A `#`\n"
+        "starts a comment, on a line of its own or after a value (after a\n"
+        "space, as in YAML); a value may be quoted. Each key once: a key set\n"
+        "twice, or one that is a near miss of a real key, is refused by name.\n"
+        "A blank value means the runner's own automatic one -- which is what\n"
+        "every `adv.` field is for -- and a bool is `true`/`false`. These are\n"
+        "the keys, with what a fresh form holds and, after the `#`, what the\n"
+        "key is and the unit it is in:",
         "",
     ]
     lines += _key_lines(form)
@@ -365,25 +423,43 @@ def form_keys():
         lines.append(f"      {keys}")
     lines += [
         "",
-        "`settings init` writes all of that for a board, so the rows match its\n"
-        "stackup without anybody counting layers.",
+        "**The rows are positional**: `materials.metal0` is the board's top\n"
+        "foil, `materials.sub1` its second dielectric gap, counted down the\n"
+        "board's Physical Stackup. `settings init` writes all of that for a\n"
+        "board and names each row's layer in a comment above it, so the rows\n"
+        "match the stackup without anybody counting layers. Nothing renumbers\n"
+        "them afterwards: the solver dropping an empty foil as it loads\n"
+        "(`skipped In1_Cu (no copper)` in the run log) happens long after these\n"
+        "rows were matched to the stackup, and moves no row.",
         "",
-        "**Do not spell a key the way `pcb.yaml` spells it.** A form is the\n"
-        "window's vocabulary and the config is the runner's; where they differ,\n"
-        "the config key is refused by name rather than quietly ignored:",
+        # The starter is not the whole vocabulary: a form also carries keys the
+        # window writes once a knob has been touched, and this flow's own
+        # sections are where those are spelled out (they name what the core may
+        # not). A reader who stops at this list would otherwise take it for the
+        # complete one, which is how a knob ends up believed not to exist.
+        "This is what a *starter* holds. A form may carry more -- the window\n"
+        "writes a key for whatever else it has been told, and the sections at\n"
+        "the end of this page spell out the ones this flow reads.",
+        "",
+        "**Do not spell a key the way the runner's config spells it.** A form\n"
+        "is the window's vocabulary and the config is the runner's; where they\n"
+        "differ, the config key is refused by name rather than quietly\n"
+        "ignored:",
         "",
     ]
-    spelled = dict(formparams.SPELLED)
-    for key, _label, _hint in formparams.ADV_FIELDS:
-        spelled[key] = "adv." + key
-    lines += [f"  {key} → {right}" for key, right in sorted(spelled.items())]
+    lines += [
+        f"  {key} → {right}" for key, right in sorted(formparams.spellings().items())
+    ]
     return "\n".join(lines)
 
 
 def _key_lines(form):
     """The key list itself: ``key: value``, aligned, with each key's note
-    behind a ``#`` -- which is a comment in the very file being described, so
-    a line of this page can be pasted into one and stay legal."""
+    behind a ``#``.
+
+    The note is a comment the settings file itself would skip (``settings``
+    reads a ``#`` after a space as YAML does), so a line of this page pastes
+    as it stands."""
     notes = key_notes()
     pairs = [
         (f"{key}: {value}".rstrip(), notes.get(key, ""))

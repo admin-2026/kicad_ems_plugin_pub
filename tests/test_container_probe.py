@@ -134,6 +134,45 @@ def test_the_group_advice_is_not_given_to_windows():
 
 
 # --------------------------------------------------------------------------- #
+# already inside it
+# --------------------------------------------------------------------------- #
+def _inside(answer):
+    """``status`` with the "is this process in the image?" test stood in for."""
+    saved = probe.inside
+    probe.inside = lambda *a, **k: answer
+    try:
+        return _status({"system": "linux"}, missing=True)
+    finally:
+        probe.inside = saved
+
+
+def test_a_command_line_running_inside_the_image_is_told_so():
+    # The image holds this command line too, so `docker status` is as runnable
+    # in there as out here -- and in there the engine is genuinely absent.
+    # Reporting "install Docker Engine" would be advice about the host, given
+    # to somebody already inside the container it built.
+    found, engine = _inside(True)
+    assert found.state == probe.INSIDE
+    assert not found.ready
+    assert "Install" not in found.remedy
+    assert "natively" in found.remedy  # what a solve started in there does
+    assert engine.asked == []  # nothing was spawned to find this out
+
+
+def test_outside_the_image_a_missing_engine_is_still_a_missing_engine():
+    found, _ = _inside(False)
+    assert found.state == probe.NO_DOCKER
+
+
+def test_the_tell_is_where_the_image_puts_the_install():
+    # Read off the path rather than an environment variable: every image there
+    # has ever been copies the plugin to this one place, while a variable would
+    # only be in the ones built after it was added.
+    assert probe.inside(probe.INSTALL_DIR + "/emkit/sim/container/probe.py")
+    assert not probe.inside("/home/someone/plugin/emkit/sim/container/probe.py")
+
+
+# --------------------------------------------------------------------------- #
 # the image
 # --------------------------------------------------------------------------- #
 def test_no_image_yet_is_an_invitation_to_build_one():

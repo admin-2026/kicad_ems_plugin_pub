@@ -24,6 +24,12 @@ were dropped; ``pcm.py`` holds the shape of what replaced them.
                                                   picks its own
         resources/icon.png
 
+Beside it, in the same directory, go the three static files that make the
+published ``dist/`` a PCM *repository* -- ``repository.json``,
+``packages.json`` and ``resources.zip`` (``pcm.repository``). They describe the
+archive that was just built, so the same package can be installed from a URL
+pasted into *Manage repositories* and updates itself from then on.
+
 ``plugins/`` is staged in the shape the plugin has once *installed*, solver
 binaries already nested inside it, so installing is a directory copy and
 nothing more. Which of those binaries runs is decided at run time by the
@@ -309,6 +315,18 @@ def build_pcm(wanted: list, out_dir: Path) -> Path:
     size_mb = archive_path.stat().st_size / (1024 * 1024)
     print(f"Staged  {stage_dir}")
     print(f"Package {archive_path}  ({size_mb:.1f} MB)")
+
+    # ...and the three files that make the published dist/ a PCM *repository*,
+    # so the package can also be installed from a URL (pcm.repository). Only
+    # for the package that carries every build: a narrowed one is for a
+    # checkout that could not build the others, and an index pointing at it
+    # would offer that machine's release to everybody.
+    if len(wanted) < len(builds.shipped_builds()):
+        print("Repository index skipped: this package carries one OS's solver.")
+    else:
+        index = pcm.repository(archive_path, out_dir)
+        print(f"Index   {index}")
+        print(f"        installs from {pcm.repository_url()} once published")
     return archive_path
 
 

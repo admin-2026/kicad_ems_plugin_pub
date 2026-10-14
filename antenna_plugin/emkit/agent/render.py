@@ -34,3 +34,25 @@ def columns(items, *specs):
         ]
         out.append(" ".join(cells).rstrip())
     return out
+
+
+def command(*words, **flags):
+    """A command line a caller can paste: the shortcut's name, the verb's
+    words, then each flag (``board=path`` -> ``--board path``) -- every value
+    quoted for this platform's shell, so a board in a folder with a space in
+    its name is still one argument. A value spelled ``<like this>`` is a
+    placeholder for the caller to fill in, and is left as it is."""
+    import os
+    import shlex
+    import subprocess
+
+    from . import shim
+
+    parts = [shim.STEM, *words]
+    for name, value in flags.items():
+        parts += ["--" + name.replace("_", "-"), str(value)]
+    quote = subprocess.list2cmdline if os.name == "nt" else shlex.join
+    return " ".join(
+        part if part.startswith("<") and part.endswith(">") else quote([part])
+        for part in parts
+    )

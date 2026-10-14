@@ -48,8 +48,15 @@ class _Wx:
     def __init__(self):
         self.made = 0
         self.level = None
+        self.asserts = True
         self.Log = self
         self.AppConsole = self._console
+        # An attribute rather than a method, so a test can take it away again:
+        # a wx too old to have it is a case wx_app has to survive.
+        self.DisableAsserts = self._hush
+
+    def _hush(self):
+        self.asserts = False
 
     def GetApp(self):
         return None
@@ -82,6 +89,26 @@ def test_it_is_a_console_app_made_once_and_it_quietens_wx():
             sys.modules["wx"] = real
     assert fake.made == 1, "one app per process, and this made another"
     assert fake.level == fake.LOG_Warning, "pcbnew's debug chatter is not output"
+    assert not fake.asserts, "KiCad's own assertions are not this command's output"
+
+
+def test_the_app_is_still_made_by_a_wx_that_cannot_disable_asserts():
+    """The quietening is the last thing done, so an older wx loses it and
+    keeps the application object -- which is the half a board load needs."""
+    fake = _Wx()
+    del fake.DisableAsserts
+    saved = sys.modules.get("wx"), kicad._app
+    sys.modules["wx"] = fake
+    kicad._app = None
+    try:
+        kicad.wx_app()
+    finally:
+        real, kicad._app = saved
+        if real is None:
+            del sys.modules["wx"]
+        else:
+            sys.modules["wx"] = real
+    assert fake.made == 1, "a wx without DisableAsserts got no app at all"
 
 
 if __name__ == "__main__":

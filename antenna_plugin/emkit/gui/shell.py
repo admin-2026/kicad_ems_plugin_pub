@@ -58,7 +58,7 @@ import wx
 from ... import product
 from .. import settings
 from ..update.strip import UpdateStrip
-from . import icons, theme
+from . import icons, names, theme, trace
 from .editor import close_with_editor, editor_frame, stop_watching
 from .model import FormModel
 
@@ -135,6 +135,7 @@ class Shell(wx.Frame):
         outer.Add(body, 1, wx.EXPAND)
         self.SetSizer(outer)
         self.update_strip.start()
+        trace.attach(self)  # EMKIT_TRACE: a dogfood session's record
 
         # Re-check pre-flight when the window regains focus: the usual fix
         # (Board Setup > Physical Stackup) happens in KiCad, and the user then
@@ -152,8 +153,16 @@ class Shell(wx.Frame):
         raise NotImplementedError
 
     def _build_pages(self):
+        # Empty before the plugin answers, never missing: a page builds its own
+        # sections, and a section may ask the window what pages it has (the
+        # pre-flight banner looks for the Docker box) while the list is still
+        # being filled. The honest answer then is "none yet" -- an AttributeError
+        # is a window that fails to open.
+        self._pages = []
         self._pages = list(self.build_pages(self.book))
         self.primary = self._pages[0]
+        for page in self._pages:
+            names.name_controls(page)  # each form control named for its key
         return self._pages
 
     # --- view switching -------------------------------------------------------
@@ -244,7 +253,7 @@ class Shell(wx.Frame):
 # The one window a plugin has open at a time. Module-level and not per-plugin
 # because the core is nested inside each package: two installed plugins are
 # two module trees, so this list is theirs separately, which is exactly right
-# -- one Antenna Designer window and one Signal Integrity window, each raised
+# -- one Antenna Designer window and one Signal Scattering window, each raised
 # rather than doubled.
 _windows = []
 

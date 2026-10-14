@@ -136,6 +136,34 @@ def test_focus_out_after_the_dialog_closed_is_survivable():
     _leave(field)  # must not propagate
 
 
+def test_dragging_the_slider_writes_the_readout():
+    """The other half of the same knob: a box still showing 50.0 while the
+    thumb sits at 37.5 is the control disagreeing with itself. The widget does
+    this, so no section can forget to (it is why every marker box's Angle box
+    follows its slider)."""
+    sl, field, changes = _slider()
+    sl.slider.adjust(375)
+    assert field.GetValue() == "37.5"
+    assert changes == [37.5]  # ...and the caller still hears about it, once
+
+
+def test_the_readout_follows_the_thumb_even_when_the_handler_refuses():
+    """A handler with nothing to do (no marker on the board to turn) or one
+    that fails leaves the thumb where the user dragged it, so the box has to
+    say where that is."""
+
+    def refuse():
+        raise RuntimeError("no marker to turn")
+
+    sl, field, _ = _slider()
+    sl._on_change = refuse
+    try:
+        sl.slider.adjust(375)
+    except RuntimeError:
+        pass
+    assert field.GetValue() == "37.5"
+
+
 def test_set_value_still_syncs_the_readout():
     """The decode path (a marker already on the board syncs the sliders to it)
     goes through set_value, which must not fire on_change."""

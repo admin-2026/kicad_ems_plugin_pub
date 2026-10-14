@@ -12,6 +12,7 @@ import pathlib
 from bare_package import load
 
 settings = load("emkit.settings")
+settings_verb = load("emkit.agent.verbs.settings")
 
 
 def test_dump_parse_roundtrip():
@@ -24,6 +25,36 @@ def test_dump_parse_roundtrip():
         "materials.metal0.choice": "Rogers RO4003C",  # internal spaces kept
     }
     assert settings._parse(settings._dump(data)) == data
+
+
+def test_each_material_row_is_named_after_the_stackup_layer_it_is():
+    """The rows are positional, and which gap `sub1` is is not in its name --
+    so `settings init` writes the layer above each row, a gap named by the two
+    foils it separates."""
+    stack = {
+        "stackup": [
+            {"type": "copper", "name": "F_Cu"},
+            {"type": "core", "name": "dielectric 1"},
+            {"type": "copper", "name": "In1_Cu"},
+            {"type": "core", "name": "dielectric 2"},
+            {"type": "copper", "name": "B_Cu"},
+        ]
+    }
+    copper, gaps = settings_verb._layers(stack)
+    assert copper == ("F_Cu", "In1_Cu", "B_Cu")
+    assert gaps == ["F_Cu to In1_Cu", "In1_Cu to B_Cu"]
+    notes = settings_verb._row_notes(copper, gaps)
+    assert notes["materials.metal1.choice"] == "In1_Cu"
+    assert notes["materials.sub1.choice"] == "In1_Cu to B_Cu"
+
+
+def test_a_note_is_written_above_its_key_and_read_back_as_nothing():
+    """``settings init`` names the stackup layer each material row is; a
+    comment is invisible to the parser, so the form is unchanged by it."""
+    data = {"materials.sub0.choice": "FR-4", "freq": "2.45"}
+    text = settings._dump(data, {"materials.sub0.choice": "F_Cu to B_Cu"})
+    assert "# F_Cu to B_Cu\nmaterials.sub0.choice: FR-4" in text
+    assert settings._parse(text) == data
 
 
 def test_parse_ignores_comments_and_blanks():

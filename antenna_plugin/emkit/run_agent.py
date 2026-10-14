@@ -77,7 +77,13 @@ def reexec_into_kicad_python():
     Cannot loop: the child is a different executable, so it either has pcbnew
     and returns here at once, or it is the one recorded and stops on the
     identity check.
+
+    wx is settled first because this is the earliest ``import pcbnew`` there
+    is, and KiCad's libraries assert on the way in -- in the container, out of
+    PROPERTY_ENUM. Every later import finds the module cached, so this is the
+    one that has to be quiet (``agent/kicad.wx_app``).
     """
+    load("emkit.agent.kicad").wx_app()
     try:
         import pcbnew  # noqa: F401
     except ImportError:

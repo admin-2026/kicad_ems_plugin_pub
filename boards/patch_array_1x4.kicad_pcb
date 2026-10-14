@@ -1,0 +1,1312 @@
+(kicad_pcb
+	(version 20241229)
+	(generator "pcbnew")
+	(generator_version "9.0")
+	(general
+		(thickness 1.6)
+		(legacy_teardrops no)
+	)
+	(paper "A4")
+	(layers
+		(0 "F.Cu" signal)
+		(2 "B.Cu" signal)
+		(9 "F.Adhes" user "F.Adhesive")
+		(11 "B.Adhes" user "B.Adhesive")
+		(13 "F.Paste" user)
+		(15 "B.Paste" user)
+		(5 "F.SilkS" user "F.Silkscreen")
+		(7 "B.SilkS" user "B.Silkscreen")
+		(1 "F.Mask" user)
+		(3 "B.Mask" user)
+		(17 "Dwgs.User" user "User.Drawings")
+		(19 "Cmts.User" user "User.Comments")
+		(21 "Eco1.User" user "User.Eco1")
+		(23 "Eco2.User" user "User.Eco2")
+		(25 "Edge.Cuts" user)
+		(27 "Margin" user)
+		(31 "F.CrtYd" user "F.Courtyard")
+		(29 "B.CrtYd" user "B.Courtyard")
+		(35 "F.Fab" user)
+		(33 "B.Fab" user)
+		(39 "User.1" user)
+		(41 "User.2" user)
+		(43 "User.3" user)
+		(45 "User.4" user)
+	)
+	(setup
+		(stackup
+			(layer "F.SilkS"
+				(type "Top Silk Screen")
+			)
+			(layer "F.Paste"
+				(type "Top Solder Paste")
+			)
+			(layer "F.Mask"
+				(type "Top Solder Mask")
+				(thickness 0.01)
+			)
+			(layer "F.Cu"
+				(type "copper")
+				(thickness 0.035)
+			)
+			(layer "dielectric 1"
+				(type "core")
+				(thickness 1.51)
+				(material "FR4")
+				(epsilon_r 4.5)
+				(loss_tangent 0.02)
+			)
+			(layer "B.Cu"
+				(type "copper")
+				(thickness 0.035)
+			)
+			(layer "B.Mask"
+				(type "Bottom Solder Mask")
+				(thickness 0.01)
+			)
+			(layer "B.Paste"
+				(type "Bottom Solder Paste")
+			)
+			(layer "B.SilkS"
+				(type "Bottom Silk Screen")
+			)
+			(copper_finish "None")
+			(dielectric_constraints no)
+		)
+		(pad_to_mask_clearance 0)
+		(allow_soldermask_bridges_in_footprints no)
+		(tenting front back)
+		(pcbplotparams
+			(layerselection 0x00000000_00000000_55555555_5755f555)
+			(plot_on_all_layers_selection 0x00000000_00000000_00000000_00000000)
+			(disableapertmacros no)
+			(usegerberextensions no)
+			(usegerberattributes yes)
+			(usegerberadvancedattributes yes)
+			(creategerberjobfile yes)
+			(dashed_line_dash_ratio 12.000000)
+			(dashed_line_gap_ratio 3.000000)
+			(svgprecision 4)
+			(plotframeref no)
+			(mode 1)
+			(useauxorigin no)
+			(hpglpennumber 1)
+			(hpglpenspeed 20)
+			(hpglpendiameter 15.000000)
+			(pdf_front_fp_property_popups yes)
+			(pdf_back_fp_property_popups yes)
+			(pdf_metadata yes)
+			(pdf_single_document no)
+			(dxfpolygonmode yes)
+			(dxfimperialunits yes)
+			(dxfusepcbnewfont yes)
+			(psnegative no)
+			(psa4output no)
+			(plot_black_and_white yes)
+			(sketchpadsonfab no)
+			(plotpadnumbers no)
+			(hidednponfab no)
+			(sketchdnponfab yes)
+			(crossoutdnponfab yes)
+			(subtractmaskfromsilk no)
+			(outputformat 1)
+			(mirror no)
+			(drillshape 0)
+			(scaleselection 1)
+			(outputdirectory "")
+		)
+	)
+	(net 0 "")
+	(footprint "Patch_2440MHz"
+		(layer "F.Cu")
+		(uuid "44f45249-753d-476f-8836-ebdbe29954cc")
+		(at 100.126806 100)
+		(descr "Inset-fed rectangular microstrip patch antenna, 2440 MHz. 52 x 57 mm, patch 37.4 x 27.2 mm, inset 9.76 mm deep in a 0.49 mm notch, feeding 50 ohm (edge resistance 271 ohm). Needs er=4.4 and 1.6 mm between F.Cu and B.Cu. Pad 1 = feed, drive with a 3.059 mm wide 50 ohm microstrip; pad 2 = GND, solid on B.Cu. Radiates broadside, off the top copper layer -- not endfire along the feed line. Keep the board's own copper pours out of the keepout area.")
+		(tags "antenna patch microstrip bluetooth ism 2440MHz")
+		(property "Reference" "AE1"
+			(at 24.373194 -29.49343 0)
+			(layer "F.SilkS")
+			(uuid "e1927a59-89fc-4359-ba32-710baddcb4e5")
+			(effects
+				(font
+					(size 1 1)
+					(thickness 0.15)
+				)
+			)
+		)
+		(property "Value" "Patch_2440MHz"
+			(at 24.373194 29.49343 0)
+			(layer "F.Fab")
+			(uuid "8323427d-1263-44d3-93e3-c0e286efa5eb")
+			(effects
+				(font
+					(size 1 1)
+					(thickness 0.15)
+				)
+			)
+		)
+		(property "Datasheet" ""
+			(at 24.373194 0 0)
+			(layer "F.Fab")
+			(hide yes)
+			(uuid "1d17218e-fe27-492a-9eb1-56e2fadca09b")
+			(effects
+				(font
+					(size 1.27 1.27)
+					(thickness 0.1905)
+				)
+			)
+		)
+		(property "Description" "Inset-fed rectangular microstrip patch antenna, 2440 MHz. 52 x 57 mm, patch 37.4 x 27.2 mm, inset 9.76 mm deep in a 0.49 mm notch, feeding 50 ohm (edge resistance 271 ohm). Needs er=4.4 and 1.6 mm between F.Cu and B.Cu. Pad 1 = feed, drive with a 3.059 mm wide 50 ohm microstrip; pad 2 = GND, solid on B.Cu. Radiates broadside, off the top copper layer -- not endfire along the feed line. Keep the board's own copper pours out of the keepout area."
+			(at 24.373194 0 0)
+			(layer "F.Fab")
+			(hide yes)
+			(uuid "2d3c3c41-f0f5-48ae-9f04-853b542ca4c7")
+			(effects
+				(font
+					(size 1.27 1.27)
+					(thickness 0.1905)
+				)
+			)
+		)
+		(attr smd exclude_from_pos_files exclude_from_bom)
+		(fp_rect
+			(start -1.639487 -28.40343)
+			(end 50.385875 28.40343)
+			(stroke
+				(width 0.12)
+				(type default)
+			)
+			(fill no)
+			(layer "F.SilkS")
+			(uuid "6692c35e-a20d-43a4-9885-9d3664f708e1")
+		)
+		(fp_rect
+			(start -1.779487 -28.54343)
+			(end 50.525875 28.54343)
+			(stroke
+				(width 0.05)
+				(type default)
+			)
+			(fill no)
+			(layer "F.CrtYd")
+			(uuid "08f0f41b-14a8-4cef-a200-972594efbd21")
+		)
+		(fp_rect
+			(start -1.529487 -28.29343)
+			(end 50.275875 28.29343)
+			(stroke
+				(width 0.1)
+				(type default)
+			)
+			(fill no)
+			(layer "F.Fab")
+			(uuid "dc1b9a53-b130-4e2c-a943-b5fc339ee760")
+		)
+		(fp_poly
+			(pts
+				(xy 49.275875 -26.79343) (xy 47.275875 -27.59343) (xy 47.275875 -25.99343)
+			)
+			(stroke
+				(width 0.1)
+				(type solid)
+			)
+			(fill yes)
+			(layer "F.Fab")
+			(uuid "f2dcddfc-cd3e-4449-838a-3ed3a7618836")
+		)
+		(pad "1" smd custom
+			(at 0 0)
+			(size 3.058975 3.058975)
+			(layers "F.Cu")
+			(options
+				(clearance outline)
+				(anchor rect)
+			)
+			(primitives
+				(gr_poly
+					(pts
+						(xy -1.529487 1.529487) (xy 15 1.529487) (xy 15 -1.529487) (xy -1.529487 -1.529487)
+					)
+					(width 0)
+					(fill yes)
+				)
+				(gr_poly
+					(pts
+						(xy 13.470513 18.69343) (xy 13.470513 2.017389) (xy 23.231152 2.017389) (xy 23.231152 1.529487)
+						(xy 13.470513 1.529487) (xy 13.470513 -1.529487) (xy 23.231152 -1.529487) (xy 23.231152 -2.017389)
+						(xy 13.470513 -2.017389) (xy 13.470513 -18.69343) (xy 40.675875 -18.69343) (xy 40.675875 18.69343)
+					)
+					(width 0)
+					(fill yes)
+				)
+			)
+			(uuid "2dd049af-86f6-43c0-b18a-064430bad4ea")
+		)
+		(pad "2" smd custom
+			(at 24.373194 0)
+			(size 2 2)
+			(layers "B.Cu")
+			(options
+				(clearance outline)
+				(anchor rect)
+			)
+			(primitives
+				(gr_poly
+					(pts
+						(xy -25.902681 -28.29343) (xy 25.902681 -28.29343) (xy 25.902681 28.29343) (xy -25.902681 28.29343)
+					)
+					(width 0)
+					(fill yes)
+				)
+			)
+			(uuid "94d4d067-5478-469a-b882-e5de42157ea9")
+		)
+		(zone
+			(net 0)
+			(net_name "")
+			(layers "F.Cu" "B.Cu")
+			(uuid "450e5506-160f-4ca7-a75a-3770b37e2877")
+			(name "antenna keepout")
+			(hatch edge 0.5)
+			(connect_pads
+				(clearance 0)
+			)
+			(min_thickness 0.25)
+			(filled_areas_thickness no)
+			(keepout
+				(tracks allowed)
+				(vias allowed)
+				(pads allowed)
+				(copperpour not_allowed)
+				(footprints allowed)
+			)
+			(placement
+				(enabled no)
+				(sheetname "")
+			)
+			(fill
+				(thermal_gap 0.5)
+				(thermal_bridge_width 0.5)
+			)
+			(polygon
+				(pts
+					(xy 98.597319 71.70657) (xy 150.402681 71.70657) (xy 150.402681 128.29343) (xy 98.597319 128.29343)
+				)
+			)
+		)
+		(embedded_fonts no)
+	)
+	(footprint "Patch_2440MHz"
+		(layer "F.Cu")
+		(uuid "4dd0ac1f-aaa4-40e6-8fcb-1efeccf6c090")
+		(at 100.126806 222.8)
+		(descr "Inset-fed rectangular microstrip patch antenna, 2440 MHz. 52 x 57 mm, patch 37.4 x 27.2 mm, inset 9.76 mm deep in a 0.49 mm notch, feeding 50 ohm (edge resistance 271 ohm). Needs er=4.4 and 1.6 mm between F.Cu and B.Cu. Pad 1 = feed, drive with a 3.059 mm wide 50 ohm microstrip; pad 2 = GND, solid on B.Cu. Radiates broadside, off the top copper layer -- not endfire along the feed line. Keep the board's own copper pours out of the keepout area.")
+		(tags "antenna patch microstrip bluetooth ism 2440MHz")
+		(property "Reference" "AE3"
+			(at 24.373194 -29.49343 0)
+			(layer "F.SilkS")
+			(uuid "51a6882a-d7c6-42bf-b994-c5230a27f441")
+			(effects
+				(font
+					(size 1 1)
+					(thickness 0.15)
+				)
+			)
+		)
+		(property "Value" "Patch_2440MHz"
+			(at 24.373194 29.49343 0)
+			(layer "F.Fab")
+			(uuid "4468f8ca-8d1e-429d-990c-aaee8a84467a")
+			(effects
+				(font
+					(size 1 1)
+					(thickness 0.15)
+				)
+			)
+		)
+		(property "Datasheet" ""
+			(at 24.373194 0 0)
+			(layer "F.Fab")
+			(hide yes)
+			(uuid "c1801a8b-2d1e-4595-ba55-0c3d1210bb5e")
+			(effects
+				(font
+					(size 1.27 1.27)
+					(thickness 0.1905)
+				)
+			)
+		)
+		(property "Description" "Inset-fed rectangular microstrip patch antenna, 2440 MHz. 52 x 57 mm, patch 37.4 x 27.2 mm, inset 9.76 mm deep in a 0.49 mm notch, feeding 50 ohm (edge resistance 271 ohm). Needs er=4.4 and 1.6 mm between F.Cu and B.Cu. Pad 1 = feed, drive with a 3.059 mm wide 50 ohm microstrip; pad 2 = GND, solid on B.Cu. Radiates broadside, off the top copper layer -- not endfire along the feed line. Keep the board's own copper pours out of the keepout area."
+			(at 24.373194 0 0)
+			(layer "F.Fab")
+			(hide yes)
+			(uuid "0d29cd0c-efc3-4289-a912-919cf23a4369")
+			(effects
+				(font
+					(size 1.27 1.27)
+					(thickness 0.1905)
+				)
+			)
+		)
+		(attr smd exclude_from_pos_files exclude_from_bom)
+		(fp_rect
+			(start -1.639487 -28.40343)
+			(end 50.385875 28.40343)
+			(stroke
+				(width 0.12)
+				(type default)
+			)
+			(fill no)
+			(layer "F.SilkS")
+			(uuid "c90a8a69-022a-495d-baea-ab74acbe1e66")
+		)
+		(fp_rect
+			(start -1.779487 -28.54343)
+			(end 50.525875 28.54343)
+			(stroke
+				(width 0.05)
+				(type default)
+			)
+			(fill no)
+			(layer "F.CrtYd")
+			(uuid "c3adf09a-b9bf-4b70-91e4-f87a09a81afe")
+		)
+		(fp_rect
+			(start -1.529487 -28.29343)
+			(end 50.275875 28.29343)
+			(stroke
+				(width 0.1)
+				(type default)
+			)
+			(fill no)
+			(layer "F.Fab")
+			(uuid "b40a1ed3-656e-47df-b101-1019a899bb8f")
+		)
+		(fp_poly
+			(pts
+				(xy 49.275875 -26.79343) (xy 47.275875 -27.59343) (xy 47.275875 -25.99343)
+			)
+			(stroke
+				(width 0.1)
+				(type solid)
+			)
+			(fill yes)
+			(layer "F.Fab")
+			(uuid "dd928711-f9a0-4fb8-8fff-fbae673efa5b")
+		)
+		(pad "1" smd custom
+			(at 0 0)
+			(size 3.058975 3.058975)
+			(layers "F.Cu")
+			(options
+				(clearance outline)
+				(anchor rect)
+			)
+			(primitives
+				(gr_poly
+					(pts
+						(xy -1.529487 1.529487) (xy 15 1.529487) (xy 15 -1.529487) (xy -1.529487 -1.529487)
+					)
+					(width 0)
+					(fill yes)
+				)
+				(gr_poly
+					(pts
+						(xy 13.470513 18.69343) (xy 13.470513 2.017389) (xy 23.231152 2.017389) (xy 23.231152 1.529487)
+						(xy 13.470513 1.529487) (xy 13.470513 -1.529487) (xy 23.231152 -1.529487) (xy 23.231152 -2.017389)
+						(xy 13.470513 -2.017389) (xy 13.470513 -18.69343) (xy 40.675875 -18.69343) (xy 40.675875 18.69343)
+					)
+					(width 0)
+					(fill yes)
+				)
+			)
+			(uuid "b1c46df2-b0af-4aa3-a4b0-34caf59e688e")
+		)
+		(pad "2" smd custom
+			(at 24.373194 0)
+			(size 2 2)
+			(layers "B.Cu")
+			(options
+				(clearance outline)
+				(anchor rect)
+			)
+			(primitives
+				(gr_poly
+					(pts
+						(xy -25.902681 -28.29343) (xy 25.902681 -28.29343) (xy 25.902681 28.29343) (xy -25.902681 28.29343)
+					)
+					(width 0)
+					(fill yes)
+				)
+			)
+			(uuid "cf6c3c5d-2e7b-43be-9ad5-1951234a4ec3")
+		)
+		(zone
+			(net 0)
+			(net_name "")
+			(layers "F.Cu" "B.Cu")
+			(uuid "e21e27b1-544e-48e1-9baf-8d68ca82bfd8")
+			(name "antenna keepout")
+			(hatch edge 0.5)
+			(connect_pads
+				(clearance 0)
+			)
+			(min_thickness 0.25)
+			(filled_areas_thickness no)
+			(keepout
+				(tracks allowed)
+				(vias allowed)
+				(pads allowed)
+				(copperpour not_allowed)
+				(footprints allowed)
+			)
+			(placement
+				(enabled no)
+				(sheetname "")
+			)
+			(fill
+				(thermal_gap 0.5)
+				(thermal_bridge_width 0.5)
+			)
+			(polygon
+				(pts
+					(xy 98.597319 194.50657) (xy 150.402681 194.50657) (xy 150.402681 251.09343) (xy 98.597319 251.09343)
+				)
+			)
+		)
+		(embedded_fonts no)
+	)
+	(footprint "AntennaFeedMarker"
+		(layer "F.Cu")
+		(uuid "85e7674d-3701-4812-b4e4-421aba8b7952")
+		(at 100 222.8)
+		(property "Reference" "3"
+			(at -1.01 0 0)
+			(layer "User.2")
+			(uuid "4766c77a-4f8f-43e1-8a19-825fa76c9d74")
+			(effects
+				(font
+					(size 0.6 0.6)
+					(thickness 0.09)
+				)
+			)
+		)
+		(property "Value" "AntennaFeedMarker"
+			(at 0 0 0)
+			(layer "F.Fab")
+			(hide yes)
+			(uuid "c3ee7409-d7f9-4185-8706-53a2892ebcb3")
+			(effects
+				(font
+					(size 1.27 1.27)
+					(thickness 0.15)
+				)
+			)
+		)
+		(property "Datasheet" ""
+			(at 0 0 0)
+			(layer "F.Fab")
+			(hide yes)
+			(uuid "387457f2-4130-4cb1-bb3d-4f6197bd6128")
+			(effects
+				(font
+					(size 1.27 1.27)
+					(thickness 0.15)
+				)
+			)
+		)
+		(property "Description" ""
+			(at 0 0 0)
+			(layer "F.Fab")
+			(hide yes)
+			(uuid "e5339464-7ea3-4e69-8c1a-4058d531f8bb")
+			(effects
+				(font
+					(size 1.27 1.27)
+					(thickness 0.15)
+				)
+			)
+		)
+		(attr board_only exclude_from_pos_files exclude_from_bom)
+		(fp_line
+			(start 0 -0.5)
+			(end 0.75 0)
+			(stroke
+				(width 0.1)
+				(type default)
+			)
+			(layer "User.2")
+			(uuid "3f07b524-17fd-4425-b78d-bed849c4a4ed")
+		)
+		(fp_line
+			(start 0 0)
+			(end -0.5 0)
+			(stroke
+				(width 0.1)
+				(type default)
+			)
+			(layer "User.2")
+			(uuid "36afdb65-c302-4956-b8ce-17eabcd997e4")
+		)
+		(fp_line
+			(start 0 0)
+			(end 0 -0.5)
+			(stroke
+				(width 0.1)
+				(type default)
+			)
+			(layer "User.2")
+			(uuid "cea00af9-be83-4eba-a4bb-124fef540d69")
+		)
+		(fp_line
+			(start 0 0)
+			(end 0 0.5)
+			(stroke
+				(width 0.1)
+				(type default)
+			)
+			(layer "User.2")
+			(uuid "ed2586bc-85de-4cc6-851a-07d4e2290ac3")
+		)
+		(fp_line
+			(start 0 0.5)
+			(end 0.75 0)
+			(stroke
+				(width 0.1)
+				(type default)
+			)
+			(layer "User.2")
+			(uuid "8e25a980-c1b3-4697-af78-5315a5f932c3")
+		)
+		(fp_circle
+			(center 0 0)
+			(end 0.125 0)
+			(stroke
+				(width 0)
+				(type default)
+			)
+			(fill yes)
+			(layer "User.2")
+			(uuid "b22640e7-b8a7-44f9-8235-35bb78bb8d73")
+		)
+		(embedded_fonts no)
+	)
+	(footprint "AntennaFeedMarker"
+		(layer "F.Cu")
+		(uuid "889f7619-9f50-4d8c-aea7-84518ae2bd2b")
+		(at 100 161.4)
+		(property "Reference" "2"
+			(at -1.01 0 0)
+			(layer "User.2")
+			(uuid "8a154e0f-e742-43b3-93f8-3fbcbc98a000")
+			(effects
+				(font
+					(size 0.6 0.6)
+					(thickness 0.09)
+				)
+			)
+		)
+		(property "Value" "AntennaFeedMarker"
+			(at 0 0 0)
+			(layer "F.Fab")
+			(hide yes)
+			(uuid "8e0502b6-9315-4bd9-a2e3-d141795ac688")
+			(effects
+				(font
+					(size 1.27 1.27)
+					(thickness 0.15)
+				)
+			)
+		)
+		(property "Datasheet" ""
+			(at 0 0 0)
+			(layer "F.Fab")
+			(hide yes)
+			(uuid "ea52ac8d-8c65-43f3-932f-73c3d4d9dee1")
+			(effects
+				(font
+					(size 1.27 1.27)
+					(thickness 0.15)
+				)
+			)
+		)
+		(property "Description" ""
+			(at 0 0 0)
+			(layer "F.Fab")
+			(hide yes)
+			(uuid "6a95caae-1cbd-4931-836f-84a78ca0a37e")
+			(effects
+				(font
+					(size 1.27 1.27)
+					(thickness 0.15)
+				)
+			)
+		)
+		(attr board_only exclude_from_pos_files exclude_from_bom)
+		(fp_line
+			(start 0 -0.5)
+			(end 0.75 0)
+			(stroke
+				(width 0.1)
+				(type default)
+			)
+			(layer "User.2")
+			(uuid "c53c8ac5-8c16-4132-8702-a51eaa172656")
+		)
+		(fp_line
+			(start 0 0)
+			(end -0.5 0)
+			(stroke
+				(width 0.1)
+				(type default)
+			)
+			(layer "User.2")
+			(uuid "f8bd08af-0b39-442e-9f83-7bc72c6f90de")
+		)
+		(fp_line
+			(start 0 0)
+			(end 0 -0.5)
+			(stroke
+				(width 0.1)
+				(type default)
+			)
+			(layer "User.2")
+			(uuid "c9b7ae07-fe58-4993-b676-eb8a34b34282")
+		)
+		(fp_line
+			(start 0 0)
+			(end 0 0.5)
+			(stroke
+				(width 0.1)
+				(type default)
+			)
+			(layer "User.2")
+			(uuid "2ab10c77-3900-43f3-abb0-a2d5caffa343")
+		)
+		(fp_line
+			(start 0 0.5)
+			(end 0.75 0)
+			(stroke
+				(width 0.1)
+				(type default)
+			)
+			(layer "User.2")
+			(uuid "5d4a72e6-8b6b-45c3-b7d1-b0b98cd69c82")
+		)
+		(fp_circle
+			(center 0 0)
+			(end 0.125 0)
+			(stroke
+				(width 0)
+				(type default)
+			)
+			(fill yes)
+			(layer "User.2")
+			(uuid "479dea38-e1ee-4077-92a6-b6a476f31b76")
+		)
+		(embedded_fonts no)
+	)
+	(footprint "AntennaFeedMarker"
+		(layer "F.Cu")
+		(uuid "9d5f5632-7134-45a6-8f18-ddc60b4f69b7")
+		(at 100 284.2)
+		(property "Reference" "4"
+			(at -1.01 0 0)
+			(layer "User.2")
+			(uuid "641da8b8-5605-4286-b0b4-9f62164142d9")
+			(effects
+				(font
+					(size 0.6 0.6)
+					(thickness 0.09)
+				)
+			)
+		)
+		(property "Value" "AntennaFeedMarker"
+			(at 0 0 0)
+			(layer "F.Fab")
+			(hide yes)
+			(uuid "e5a6da04-a668-43e8-a784-047be6b5ae39")
+			(effects
+				(font
+					(size 1.27 1.27)
+					(thickness 0.15)
+				)
+			)
+		)
+		(property "Datasheet" ""
+			(at 0 0 0)
+			(layer "F.Fab")
+			(hide yes)
+			(uuid "f9141633-43a7-466f-b3d8-86b023e5945a")
+			(effects
+				(font
+					(size 1.27 1.27)
+					(thickness 0.15)
+				)
+			)
+		)
+		(property "Description" ""
+			(at 0 0 0)
+			(layer "F.Fab")
+			(hide yes)
+			(uuid "996a5a22-267d-4bad-aee1-89563db77ab1")
+			(effects
+				(font
+					(size 1.27 1.27)
+					(thickness 0.15)
+				)
+			)
+		)
+		(attr board_only exclude_from_pos_files exclude_from_bom)
+		(fp_line
+			(start 0 -0.5)
+			(end 0.75 0)
+			(stroke
+				(width 0.1)
+				(type default)
+			)
+			(layer "User.2")
+			(uuid "0b44ce09-b40e-40ca-abcf-7df3ab38d43a")
+		)
+		(fp_line
+			(start 0 0)
+			(end -0.5 0)
+			(stroke
+				(width 0.1)
+				(type default)
+			)
+			(layer "User.2")
+			(uuid "944f71c5-2048-4d2e-9d9d-d40dc7e3883a")
+		)
+		(fp_line
+			(start 0 0)
+			(end 0 -0.5)
+			(stroke
+				(width 0.1)
+				(type default)
+			)
+			(layer "User.2")
+			(uuid "315aeb26-ebdb-4639-b701-5a5b13edca5a")
+		)
+		(fp_line
+			(start 0 0)
+			(end 0 0.5)
+			(stroke
+				(width 0.1)
+				(type default)
+			)
+			(layer "User.2")
+			(uuid "927a81a7-cd50-4602-92a0-f6f7850cb9e4")
+		)
+		(fp_line
+			(start 0 0.5)
+			(end 0.75 0)
+			(stroke
+				(width 0.1)
+				(type default)
+			)
+			(layer "User.2")
+			(uuid "dc12055f-5293-4189-bcf5-02a92d481cf0")
+		)
+		(fp_circle
+			(center 0 0)
+			(end 0.125 0)
+			(stroke
+				(width 0)
+				(type default)
+			)
+			(fill yes)
+			(layer "User.2")
+			(uuid "da978dfb-0abe-4346-93f2-eced2265026a")
+		)
+		(embedded_fonts no)
+	)
+	(footprint "Patch_2440MHz"
+		(layer "F.Cu")
+		(uuid "a16c9f43-7923-4df7-bdeb-df9f8d1c0aef")
+		(at 100.126806 161.4)
+		(descr "Inset-fed rectangular microstrip patch antenna, 2440 MHz. 52 x 57 mm, patch 37.4 x 27.2 mm, inset 9.76 mm deep in a 0.49 mm notch, feeding 50 ohm (edge resistance 271 ohm). Needs er=4.4 and 1.6 mm between F.Cu and B.Cu. Pad 1 = feed, drive with a 3.059 mm wide 50 ohm microstrip; pad 2 = GND, solid on B.Cu. Radiates broadside, off the top copper layer -- not endfire along the feed line. Keep the board's own copper pours out of the keepout area.")
+		(tags "antenna patch microstrip bluetooth ism 2440MHz")
+		(property "Reference" "AE2"
+			(at 24.373194 -29.49343 0)
+			(layer "F.SilkS")
+			(uuid "75714167-583c-4e22-ab38-4f476c35e03d")
+			(effects
+				(font
+					(size 1 1)
+					(thickness 0.15)
+				)
+			)
+		)
+		(property "Value" "Patch_2440MHz"
+			(at 24.373194 29.49343 0)
+			(layer "F.Fab")
+			(uuid "02b8937c-9e83-4e6a-8870-66f8b9ca187f")
+			(effects
+				(font
+					(size 1 1)
+					(thickness 0.15)
+				)
+			)
+		)
+		(property "Datasheet" ""
+			(at 24.373194 0 0)
+			(layer "F.Fab")
+			(hide yes)
+			(uuid "bfe10288-cab4-4130-bd53-c39b3e37bc64")
+			(effects
+				(font
+					(size 1.27 1.27)
+					(thickness 0.1905)
+				)
+			)
+		)
+		(property "Description" "Inset-fed rectangular microstrip patch antenna, 2440 MHz. 52 x 57 mm, patch 37.4 x 27.2 mm, inset 9.76 mm deep in a 0.49 mm notch, feeding 50 ohm (edge resistance 271 ohm). Needs er=4.4 and 1.6 mm between F.Cu and B.Cu. Pad 1 = feed, drive with a 3.059 mm wide 50 ohm microstrip; pad 2 = GND, solid on B.Cu. Radiates broadside, off the top copper layer -- not endfire along the feed line. Keep the board's own copper pours out of the keepout area."
+			(at 24.373194 0 0)
+			(layer "F.Fab")
+			(hide yes)
+			(uuid "a667712a-d25d-46c9-924c-758efcf92f43")
+			(effects
+				(font
+					(size 1.27 1.27)
+					(thickness 0.1905)
+				)
+			)
+		)
+		(attr smd exclude_from_pos_files exclude_from_bom)
+		(fp_rect
+			(start -1.639487 -28.40343)
+			(end 50.385875 28.40343)
+			(stroke
+				(width 0.12)
+				(type default)
+			)
+			(fill no)
+			(layer "F.SilkS")
+			(uuid "a7a22d75-3194-46d9-baa8-0c9c3aa76f4d")
+		)
+		(fp_rect
+			(start -1.779487 -28.54343)
+			(end 50.525875 28.54343)
+			(stroke
+				(width 0.05)
+				(type default)
+			)
+			(fill no)
+			(layer "F.CrtYd")
+			(uuid "5f3c8351-6b76-439c-945a-6c98b3c99a83")
+		)
+		(fp_rect
+			(start -1.529487 -28.29343)
+			(end 50.275875 28.29343)
+			(stroke
+				(width 0.1)
+				(type default)
+			)
+			(fill no)
+			(layer "F.Fab")
+			(uuid "778e2adf-a844-4e34-a304-009553203d8a")
+		)
+		(fp_poly
+			(pts
+				(xy 49.275875 -26.79343) (xy 47.275875 -27.59343) (xy 47.275875 -25.99343)
+			)
+			(stroke
+				(width 0.1)
+				(type solid)
+			)
+			(fill yes)
+			(layer "F.Fab")
+			(uuid "0799afe4-401f-4d7d-9882-058347a55309")
+		)
+		(pad "1" smd custom
+			(at 0 0)
+			(size 3.058975 3.058975)
+			(layers "F.Cu")
+			(options
+				(clearance outline)
+				(anchor rect)
+			)
+			(primitives
+				(gr_poly
+					(pts
+						(xy -1.529487 1.529487) (xy 15 1.529487) (xy 15 -1.529487) (xy -1.529487 -1.529487)
+					)
+					(width 0)
+					(fill yes)
+				)
+				(gr_poly
+					(pts
+						(xy 13.470513 18.69343) (xy 13.470513 2.017389) (xy 23.231152 2.017389) (xy 23.231152 1.529487)
+						(xy 13.470513 1.529487) (xy 13.470513 -1.529487) (xy 23.231152 -1.529487) (xy 23.231152 -2.017389)
+						(xy 13.470513 -2.017389) (xy 13.470513 -18.69343) (xy 40.675875 -18.69343) (xy 40.675875 18.69343)
+					)
+					(width 0)
+					(fill yes)
+				)
+			)
+			(uuid "97c07a09-f539-485c-a5e1-4214569875c8")
+		)
+		(pad "2" smd custom
+			(at 24.373194 0)
+			(size 2 2)
+			(layers "B.Cu")
+			(options
+				(clearance outline)
+				(anchor rect)
+			)
+			(primitives
+				(gr_poly
+					(pts
+						(xy -25.902681 -28.29343) (xy 25.902681 -28.29343) (xy 25.902681 28.29343) (xy -25.902681 28.29343)
+					)
+					(width 0)
+					(fill yes)
+				)
+			)
+			(uuid "7bf92ac4-e9f5-4653-beec-253d79b43763")
+		)
+		(zone
+			(net 0)
+			(net_name "")
+			(layers "F.Cu" "B.Cu")
+			(uuid "5856254c-24fd-4115-8687-a3571abb06c3")
+			(name "antenna keepout")
+			(hatch edge 0.5)
+			(connect_pads
+				(clearance 0)
+			)
+			(min_thickness 0.25)
+			(filled_areas_thickness no)
+			(keepout
+				(tracks allowed)
+				(vias allowed)
+				(pads allowed)
+				(copperpour not_allowed)
+				(footprints allowed)
+			)
+			(placement
+				(enabled no)
+				(sheetname "")
+			)
+			(fill
+				(thermal_gap 0.5)
+				(thermal_bridge_width 0.5)
+			)
+			(polygon
+				(pts
+					(xy 98.597319 133.10657) (xy 150.402681 133.10657) (xy 150.402681 189.69343) (xy 98.597319 189.69343)
+				)
+			)
+		)
+		(embedded_fonts no)
+	)
+	(footprint "AntennaFeedMarker"
+		(layer "F.Cu")
+		(uuid "adb8f628-23b6-4b84-9fcf-026bd7c49295")
+		(at 100 100)
+		(property "Reference" "1"
+			(at -1.01 0 180)
+			(layer "User.2")
+			(uuid "81673acc-59a7-41d0-9711-801184d2a855")
+			(effects
+				(font
+					(size 0.6 0.6)
+					(thickness 0.09)
+				)
+			)
+		)
+		(property "Value" "AntennaFeedMarker"
+			(at 0 0 180)
+			(layer "F.Fab")
+			(hide yes)
+			(uuid "52730c54-96d6-43b0-a4c2-f2ac785b5db8")
+			(effects
+				(font
+					(size 1 1)
+					(thickness 0.15)
+				)
+			)
+		)
+		(property "Datasheet" ""
+			(at 0 0 180)
+			(layer "F.Fab")
+			(hide yes)
+			(uuid "aa5ff771-c0ae-4b8d-a62a-55618bd33b91")
+			(effects
+				(font
+					(size 1.27 1.27)
+					(thickness 0.15)
+				)
+			)
+		)
+		(property "Description" ""
+			(at 0 0 180)
+			(layer "F.Fab")
+			(hide yes)
+			(uuid "26f61615-1a2a-4783-a7a2-133120bb1baf")
+			(effects
+				(font
+					(size 1.27 1.27)
+					(thickness 0.15)
+				)
+			)
+		)
+		(attr board_only exclude_from_pos_files exclude_from_bom)
+		(fp_line
+			(start 0 -0.5)
+			(end 0.75 0)
+			(stroke
+				(width 0.1)
+				(type solid)
+			)
+			(layer "User.2")
+			(uuid "5c733c82-edd0-4cab-94ef-8f587195cc66")
+		)
+		(fp_line
+			(start 0 0)
+			(end -0.5 0)
+			(stroke
+				(width 0.1)
+				(type solid)
+			)
+			(layer "User.2")
+			(uuid "5976af23-2c92-45c2-bdbb-b4fa50fcee71")
+		)
+		(fp_line
+			(start 0 0)
+			(end 0 -0.5)
+			(stroke
+				(width 0.1)
+				(type solid)
+			)
+			(layer "User.2")
+			(uuid "6b386294-65c9-4d78-9da9-6d650570c10c")
+		)
+		(fp_line
+			(start 0 0)
+			(end 0 0.5)
+			(stroke
+				(width 0.1)
+				(type solid)
+			)
+			(layer "User.2")
+			(uuid "f6900618-0e26-4d7f-9cc5-e52c971e77b1")
+		)
+		(fp_line
+			(start 0 0.5)
+			(end 0.75 0)
+			(stroke
+				(width 0.1)
+				(type solid)
+			)
+			(layer "User.2")
+			(uuid "375d6683-3db0-4a78-ad89-44013cdb799f")
+		)
+		(fp_circle
+			(center 0 0)
+			(end 0.125 0)
+			(stroke
+				(width 0)
+				(type solid)
+			)
+			(fill yes)
+			(layer "User.2")
+			(uuid "5f2ff937-d253-47ce-9a0e-c7f03871502e")
+		)
+		(embedded_fonts no)
+	)
+	(footprint "Patch_2440MHz"
+		(layer "F.Cu")
+		(uuid "b69766da-2e26-48b7-9cc0-f33591654315")
+		(at 100.126806 284.2)
+		(descr "Inset-fed rectangular microstrip patch antenna, 2440 MHz. 52 x 57 mm, patch 37.4 x 27.2 mm, inset 9.76 mm deep in a 0.49 mm notch, feeding 50 ohm (edge resistance 271 ohm). Needs er=4.4 and 1.6 mm between F.Cu and B.Cu. Pad 1 = feed, drive with a 3.059 mm wide 50 ohm microstrip; pad 2 = GND, solid on B.Cu. Radiates broadside, off the top copper layer -- not endfire along the feed line. Keep the board's own copper pours out of the keepout area.")
+		(tags "antenna patch microstrip bluetooth ism 2440MHz")
+		(property "Reference" "AE4"
+			(at 24.373194 -29.49343 0)
+			(layer "F.SilkS")
+			(uuid "ed698577-355e-46e4-8891-4b8b2a5a0767")
+			(effects
+				(font
+					(size 1 1)
+					(thickness 0.15)
+				)
+			)
+		)
+		(property "Value" "Patch_2440MHz"
+			(at 24.373194 29.49343 0)
+			(layer "F.Fab")
+			(uuid "de851793-e58d-49a3-9306-5f7786e062c9")
+			(effects
+				(font
+					(size 1 1)
+					(thickness 0.15)
+				)
+			)
+		)
+		(property "Datasheet" ""
+			(at 24.373194 0 0)
+			(layer "F.Fab")
+			(hide yes)
+			(uuid "062737f3-69fe-4f58-a71f-69be1bae62d2")
+			(effects
+				(font
+					(size 1.27 1.27)
+					(thickness 0.1905)
+				)
+			)
+		)
+		(property "Description" "Inset-fed rectangular microstrip patch antenna, 2440 MHz. 52 x 57 mm, patch 37.4 x 27.2 mm, inset 9.76 mm deep in a 0.49 mm notch, feeding 50 ohm (edge resistance 271 ohm). Needs er=4.4 and 1.6 mm between F.Cu and B.Cu. Pad 1 = feed, drive with a 3.059 mm wide 50 ohm microstrip; pad 2 = GND, solid on B.Cu. Radiates broadside, off the top copper layer -- not endfire along the feed line. Keep the board's own copper pours out of the keepout area."
+			(at 24.373194 0 0)
+			(layer "F.Fab")
+			(hide yes)
+			(uuid "c075243c-fd4b-4c5f-85e8-e946662efeef")
+			(effects
+				(font
+					(size 1.27 1.27)
+					(thickness 0.1905)
+				)
+			)
+		)
+		(attr smd exclude_from_pos_files exclude_from_bom)
+		(fp_rect
+			(start -1.639487 -28.40343)
+			(end 50.385875 28.40343)
+			(stroke
+				(width 0.12)
+				(type default)
+			)
+			(fill no)
+			(layer "F.SilkS")
+			(uuid "bb828f5c-bbe7-4638-866f-942c25627437")
+		)
+		(fp_rect
+			(start -1.779487 -28.54343)
+			(end 50.525875 28.54343)
+			(stroke
+				(width 0.05)
+				(type default)
+			)
+			(fill no)
+			(layer "F.CrtYd")
+			(uuid "4a9de23b-6548-4fda-a9b4-858cb8e26efd")
+		)
+		(fp_rect
+			(start -1.529487 -28.29343)
+			(end 50.275875 28.29343)
+			(stroke
+				(width 0.1)
+				(type default)
+			)
+			(fill no)
+			(layer "F.Fab")
+			(uuid "c6c81285-df07-4562-897b-6f65bf2ba9f1")
+		)
+		(fp_poly
+			(pts
+				(xy 49.275875 -26.79343) (xy 47.275875 -27.59343) (xy 47.275875 -25.99343)
+			)
+			(stroke
+				(width 0.1)
+				(type solid)
+			)
+			(fill yes)
+			(layer "F.Fab")
+			(uuid "622c989d-e263-4173-9c6c-f8be3cc603b2")
+		)
+		(pad "1" smd custom
+			(at 0 0)
+			(size 3.058975 3.058975)
+			(layers "F.Cu")
+			(options
+				(clearance outline)
+				(anchor rect)
+			)
+			(primitives
+				(gr_poly
+					(pts
+						(xy -1.529487 1.529487) (xy 15 1.529487) (xy 15 -1.529487) (xy -1.529487 -1.529487)
+					)
+					(width 0)
+					(fill yes)
+				)
+				(gr_poly
+					(pts
+						(xy 13.470513 18.69343) (xy 13.470513 2.017389) (xy 23.231152 2.017389) (xy 23.231152 1.529487)
+						(xy 13.470513 1.529487) (xy 13.470513 -1.529487) (xy 23.231152 -1.529487) (xy 23.231152 -2.017389)
+						(xy 13.470513 -2.017389) (xy 13.470513 -18.69343) (xy 40.675875 -18.69343) (xy 40.675875 18.69343)
+					)
+					(width 0)
+					(fill yes)
+				)
+			)
+			(uuid "08bed5dd-838b-4382-b064-58dbf6d6c054")
+		)
+		(pad "2" smd custom
+			(at 24.373194 0)
+			(size 2 2)
+			(layers "B.Cu")
+			(options
+				(clearance outline)
+				(anchor rect)
+			)
+			(primitives
+				(gr_poly
+					(pts
+						(xy -25.902681 -28.29343) (xy 25.902681 -28.29343) (xy 25.902681 28.29343) (xy -25.902681 28.29343)
+					)
+					(width 0)
+					(fill yes)
+				)
+			)
+			(uuid "59208b96-2584-4e75-97bc-2800b3867909")
+		)
+		(zone
+			(net 0)
+			(net_name "")
+			(layers "F.Cu" "B.Cu")
+			(uuid "3c89111a-2853-476a-b5c8-8a62bc2bd0b8")
+			(name "antenna keepout")
+			(hatch edge 0.5)
+			(connect_pads
+				(clearance 0)
+			)
+			(min_thickness 0.25)
+			(filled_areas_thickness no)
+			(keepout
+				(tracks allowed)
+				(vias allowed)
+				(pads allowed)
+				(copperpour not_allowed)
+				(footprints allowed)
+			)
+			(placement
+				(enabled no)
+				(sheetname "")
+			)
+			(fill
+				(thermal_gap 0.5)
+				(thermal_bridge_width 0.5)
+			)
+			(polygon
+				(pts
+					(xy 98.597319 255.90657) (xy 150.402681 255.90657) (xy 150.402681 312.49343) (xy 98.597319 312.49343)
+				)
+			)
+		)
+		(embedded_fonts no)
+	)
+	(gr_rect
+		(start 98.5 71.5)
+		(end 150.5 312.7)
+		(stroke
+			(width 0.05)
+			(type default)
+		)
+		(fill no)
+		(layer "Edge.Cuts")
+		(uuid "7259b750-7499-430a-b5a0-8f7a9b64d4d8")
+	)
+	(embedded_fonts no)
+)

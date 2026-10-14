@@ -25,7 +25,7 @@ from bare_package import load, run_module_tests  # noqa: E402
 
 formparams = load("emkit.formparams")
 passknobs = load("emkit.gui.sections.passknobs")
-run = load("gui.sections.run")
+run = load("emkit.gui.sections.run")
 
 
 def _contributed(row):
@@ -171,6 +171,11 @@ def test_the_page_contributes_its_own_knobs():
 
         def feed_layer_name(self):
             return "F_Cu"
+
+        def contribute(self, params):
+            """The fifth answer a page owes the run flow: its own parameters,
+            past the shared sections'. This flow's pages have none (it is
+            BookPage's no-op), but the stand-in has to answer it."""
 
     params = run.collect_run_params(_Page(), "/tmp/run")
     assert params["time_ns"] == 20.0 and params["auto_ground"] is False

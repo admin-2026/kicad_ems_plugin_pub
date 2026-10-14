@@ -33,7 +33,7 @@ function vizSmithRefuse(id, cv, out, why) {
 }
 function vizSmith(id, imp, opts = {}) {
   const cv = document.getElementById(id);
-  if (!cv || !imp || !imp.f || imp.f.length < 2) return;
+  if (!cv || !imp || !imp.f || imp.f.length < 1) return;  // one: a CW run
   const out = opts.readout ? document.getElementById(opts.readout) : null;
 
   // The reference impedance is required and is never guessed. Every point on
@@ -199,11 +199,12 @@ function vizSmith(id, imp, opts = {}) {
     if (i === null) { out.textContent = '—'; return; }
     const g = Math.hypot(gx[i], gy[i]);
     const s11 = imp.S11 ? imp.S11[i] : 20 * Math.log10(Math.max(g, 1e-12));
-    const vswr = imp.VSWR ? imp.VSWR[i] : (1 + g) / Math.max(1e-12, 1 - g);
+    // null at |Γ| >= 1, from the dump or derived: no ratio to quote there.
+    const vswr = imp.VSWR ? imp.VSWR[i] : g < 1 ? (1 + g) / (1 - g) : null;
     out.textContent =
         `${vizFmt(f[i])} GHz · Z = ${ohm(imp.R[i])} ` +
         `${imp.X[i] < 0 ? '−' : '+'} j${ohm(Math.abs(imp.X[i]))} Ω` +
-        ` · |Γ| ${g.toFixed(3)} · VSWR ${vswr.toFixed(2)}` +
+        ` · |Γ| ${g.toFixed(3)} · VSWR ${vswr == null ? '—' : vswr.toFixed(2)}` +
         ` · |S11| ${s11.toFixed(1)} dB`;
   }
 
@@ -265,4 +266,25 @@ function vizSmith(id, imp, opts = {}) {
   };
   cv.onpointerleave = () => moveTo(null);
   render(null);
+}
+
+// ---------- one port's match (Z(f) + its Smith locus) ----------
+// The two views every page draws of a port's input impedance: R, X and |Z|
+// over the sweep on one panel, and the same sweep as a Smith-chart locus
+// against the port's own reference, both in one cursor group. imp is
+// {f, R, X} plus, when the solver wrote them, S11 and VSWR (vizSmith derives
+// them otherwise). ids = {zplot, smith, readout}; a falsy zplot or smith
+// leaves that view out (a page whose chart is turned off).
+function vizPortMatch(imp, ids, {zref, markF, link = 'f'} = {}) {
+  const zMag = imp.R.map((r, i) => Math.hypot(r, imp.X[i]));
+  // Series wear the theme's categorical slots in their fixed order
+  // (VIZ_SERIES): R, X, |Z| take slots 1-3.
+  if (ids.zplot)
+    vizPlot(ids.zplot, imp.f,
+            [{ys: imp.R, color: VIZ_SERIES[0], label: 'R [Ω]'},
+             {ys: imp.X, color: VIZ_SERIES[1], label: 'X [Ω]'},
+             {ys: zMag, color: VIZ_SERIES[2], label: '|Z| [Ω]'}],
+            {xlabel: 'f [GHz]', link});
+  if (ids.smith)
+    vizSmith(ids.smith, imp, {zref, markF, link, readout: ids.readout});
 }

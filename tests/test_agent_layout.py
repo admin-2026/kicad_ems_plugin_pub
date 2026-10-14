@@ -85,7 +85,7 @@ def test_nothing_shared_names_a_product_or_a_design():
     exactly the set a user or another module can see -- which is where a
     product leaking into the shared core actually does harm, and it is what
     caught the one real instance (an unsupported-host message that told a
-    signal-integrity user about antennas).
+    signal-scattering user about antennas).
     """
     banned = {PRODUCT.NAME.lower(), PRODUCT.NAME_KEY, PRODUCT.BINARY, PRODUCT.PACKAGE}
     banned.update(DESIGN_KEYS)
@@ -146,6 +146,23 @@ def test_every_verb_offers_the_four_names_and_no_more():
         assert callable(verb.lines), verb.NAME
     assert len(set(verbs.names())) == len(verbs.VERBS), "two verbs, one name"
 
+
+
+def test_a_verb_that_saves_the_board_says_so():
+    """The list ``guide`` prints of the verbs that write the board is read
+    off their ``WRITES``; the list went stale by hand once already (three
+    named, four writing). So a verb whose source saves a board and declares
+    no topic that does is caught the day it lands."""
+    import inspect
+
+    verbs = __import__("bare_package").load("emkit.agent.verbs")
+    for verb in verbs.VERBS:
+        source = inspect.getsource(verb)
+        # kicad's two savers: a loaded board, and a board's own text.
+        saves = "save_board(" in source or "write_board_text(" in source
+        assert saves == bool(getattr(verb, "WRITES", ())), verb.NAME
+    assert "port" in verbs.board_writers()
+    assert "board stackup" in verbs.board_writers()
 
 if __name__ == "__main__":
     run_module_tests(globals())

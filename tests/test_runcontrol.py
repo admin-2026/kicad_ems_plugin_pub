@@ -68,10 +68,15 @@ def test_kill_is_best_effort():
 
 
 # --- the control file -------------------------------------------------------
-def test_the_control_file_sits_next_to_the_yaml():
+def test_the_control_file_sits_next_to_the_yaml_and_is_named_after_it():
+    """Beside the config, and named after it rather than `run.ctl`: one board's
+    simulation folder holds every installed flow's runs, and a fixed name would
+    be a stop meant for one landing in the file the other one polls."""
     got = runcontrol.control_path(os.path.join("some", "run", "pcb.yaml"))
-    want = os.path.join(os.path.abspath(os.path.join("some", "run")), "run.ctl")
+    want = os.path.join(os.path.abspath(os.path.join("some", "run")), "pcb.ctl")
     assert got == want
+    other = runcontrol.control_path(os.path.join("some", "run", "scattering.yaml"))
+    assert other != got
 
 
 def test_requests_append_whole_lines():

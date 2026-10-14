@@ -23,7 +23,7 @@ Several passes at once
 ----------------------
 The shell can drive one run plus one scan per registered design, and they are
 genuinely independent -- a thread, a session, a solver process, a work folder
-and a control file each (see dev_docs/concurrent-runs.md). What they do share is
+and a control file each (see docs/concurrent-runs.md). What they do share is
 the machine: every solver sizes its mesh as if it owned the box, so a second
 pass makes both slower and can run a tight machine out of memory. They also
 share the result-viewer windows, so the newest page written takes the screen.
@@ -244,6 +244,45 @@ class SolverSection(Section):
         self._step("Saving the board…")
         simulate.save_board(board)
         return True
+
+    def plot_gerbers(self, board, gerber_dir):
+        """The board's gerbers, plotted **with this flow's own sketch off the
+        board** -- and put back afterwards.
+
+        Every designer draws its candidate on the board as the copper it would
+        be, on the layer it would be etched on, which is real copper as far as
+        anything that plots the board is concerned: left there it goes into
+        these gerbers and sits under every candidate of the pass as a second
+        part. So it is stripped for the plot.
+
+        And handed back in a ``finally``, because the sketch is the user's
+        reading of their form and they did not ask for it to go away -- they
+        pressed Start. A plot that raised is exactly when that matters: the
+        pass is over, the form is still on screen, and the board would
+        otherwise be left blank with nothing coming to redraw it until the
+        window next loses the focus.
+
+        A flow with nothing drawn (the simulate view's run) overrides neither
+        hook and this is a plot."""
+        from ...sim import simulate
+
+        stripped = self._clear_sketch() > 0
+        try:
+            return simulate.plot_gerbers(board, gerber_dir)
+        finally:
+            if stripped:
+                self._redraw_sketch()
+
+    def _clear_sketch(self):
+        """Take this flow's drawn sketch off the board for the length of a
+        plot; how many footprints went (0 = nothing drawn, and nothing to put
+        back). Nothing by default."""
+        return 0
+
+    def _redraw_sketch(self):
+        """Draw it again, after the plot. Never lets its own failure become the
+        pass' -- the gerbers are plotted either way, and a sketch that could
+        not be redrawn comes back on the next keystroke in the form."""
 
     def _report_failure(self, message):
         """Modal, must-be-dismissed notice that a pass failed or never

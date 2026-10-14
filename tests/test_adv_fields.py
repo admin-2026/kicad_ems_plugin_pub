@@ -24,10 +24,13 @@ config = load("config")
 
 def test_every_advanced_field_is_a_writer_knob():
     # A field whose key the writer doesn't know would be typed into a void:
-    # collect_run_params passes it through and write_yaml never reads it.
+    # collect_run_params passes it through and write_yaml never reads it. A
+    # dotted key is an entry of a config block (formparams nests it), so the
+    # block is the knob.
     for key, label, _hint in options.ADV_FIELDS:
         knobs = config.AntennaConfig.DEFAULTS
-        assert key in knobs, f"{label} ({key}) is not a config knob"
+        block = key.partition(".")[0]
+        assert block in knobs, f"{label} ({key}) is not a config knob"
 
 
 def test_every_speed_preset_knob_is_a_writer_knob():

@@ -14,8 +14,6 @@ nobody had run.
     python3 tests/test_agent_run.py   (or pytest)
 """
 
-import io
-import json
 import os
 import pathlib
 import sys
@@ -23,10 +21,10 @@ import tempfile
 import time
 
 sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent))
+import clirun  # noqa: E402
 from bare_package import load, run_module_tests  # noqa: E402
-from kicad_board import fixture  # noqa: E402
+from kicad_board import fixture, pcbnew, runnable  # noqa: E402
 
-cli = load("emkit.agent.cli")
 formparams = load("emkit.formparams")
 jobs = load("emkit.sim.jobs")
 runcontrol = load("emkit.sim.runcontrol")
@@ -34,6 +32,7 @@ results_verb = load("emkit.agent.verbs.results")
 run_verb = load("emkit.agent.verbs.run")
 runlock = load("emkit.sim.runlock")
 settings = load("emkit.settings")
+runjob = load("runjob")
 simulate = load("emkit.sim.simulate")
 
 BOARD = "patch_antenna"
@@ -46,6 +45,9 @@ BOARD = "patch_antenna"
 FORM = dict(
     formparams.starter(("F_Cu", "B_Cu"), 1),
     freq="2.44",
+    # ...and an impedance, which a starter leaves blank on a flow whose form
+    # carries one: nothing invents what the port is driven through.
+    impedance="50",
     **{"adv.cell_mm": "0.5", "materials.sub0.choice": "FR-4"},
 )
 
@@ -68,21 +70,12 @@ FLOOD = (
 
 
 def _run(argv):
-    out = io.StringIO()
-    real = sys.stdout
-    sys.stdout = out
-    try:
-        code = cli.main(argv)
-    except SystemExit as exc:
-        code = exc.code
-    finally:
-        sys.stdout = real
-    return code, out.getvalue()
+    code, out, _err = clirun.run(argv)
+    return code, out
 
 
 def _payload(argv):
-    code, out = _run(["--json", *argv])
-    return code, json.loads(out)
+    return clirun.payload(*argv)
 
 
 def _copy_of(name):
@@ -105,7 +98,7 @@ def test_a_board_with_no_saved_form_refuses_by_name():
     code, payload = _payload(["run", "start", "--board", path])
     assert code == 1
     error = payload["error"]
-    assert "settings.yaml" in error  # the file it looked for
+    assert settings.FILENAME in error  # the file it looked for
     assert "window" in error  # what writes it
     assert "settings init" in error  # ...and what to do without one
     # Nothing was started: a run's first act is the folder it writes into.
@@ -116,7 +109,9 @@ def test_a_settings_file_the_caller_named_is_the_one_that_is_run():
     """``--settings`` is the whole point of the copy-and-edit loop: the window
     rewrites its own file, so an edit belongs in a copy, and the run has to
     take the copy's numbers rather than the board's."""
-    path = _copy_of(BOARD)
+    # The one test here that needs a start to *succeed*, so the one that needs
+    # a board whose markers are this flow's ports (kicad_board.runnable).
+    path = runnable(BOARD, into=tempfile.mkdtemp(prefix="agent_run_")).GetFileName()
     sim_dir = _record_form(path)
     mine = os.path.join(os.path.dirname(path), "mine.yaml")
     form = dict(FORM)
@@ -127,43 +122,119 @@ def test_a_settings_file_the_caller_named_is_the_one_that_is_run():
     )
     assert code == 0, payload
     assert payload["settings"] == mine
-    written = open(os.path.join(sim_dir, "pcb.yaml"), encoding="utf-8").read()
+    # In the run's own folder, which is where a run happens (parallel-runs.md).
+    work = jobs.directory(sim_dir, payload["job"])
+    written = simulate.config_path(work).read_text(encoding="utf-8")
     assert "5.8" in written  # the copy's frequency, not the board's 2.44
     # ...and the job keeps that form, not the path it came from: the window
     # rewrites its own file whenever it closes, so a path would say what the
     # board is set to now rather than what this run was asked for.
-    assert jobs.read(sim_dir, payload["job"]).form == form
+    # (As run: with what the form left to the board read off it.)
+    board = pcbnew().LoadBoard(path)
+    assert jobs.read(sim_dir, payload["job"]).form == runjob.board_form(board, form)
 
 
-def test_a_second_run_on_one_board_is_refused_not_raced():
-    """Two runs here would write one pcb.yaml, overwrite each other's dumps
-    and share one control file -- so a stop meant for one would end the other.
-    That is a collision, not the shared-machine cost the window asks about."""
-    path = _copy_of(BOARD)
-    sim_dir = os.path.join(os.path.dirname(path), "simulation")
-    _record_form(path)
-    jobs.write(
-        sim_dir,
-        jobs.Job(
-            id="20260101-000000",
-            state=jobs.RUNNING,
-            pid=os.getpid(),  # this process: certainly alive
-            board=path,
-            started=time.time(),
-        ),
-    )
-    code, payload = _payload(["run", "start", "--board", path])
-    assert code == 1
-    assert "20260101-000000" in payload["error"]
-    assert "run stop" in payload["error"]  # and how to end it
+def test_a_second_run_on_one_board_starts_and_shares_no_file_with_the_first():
+    """The refusal this used to assert was about four shared files, not about
+    the machine. A run now happens wholly inside the folder its id names, so
+    the second one starts -- and every one of those four is its own
+    (docs/parallel-runs.md)."""
+    path = runnable(BOARD, into=tempfile.mkdtemp(prefix="agent_run_")).GetFileName()
+    sim_dir = _record_form(path)
+
+    first = _without_spawning(["run", "start", "--board", path])
+    second = _without_spawning(["run", "start", "--board", path])
+    for code, payload in (first, second):
+        assert code == 0, payload
+    # Two runs, two folders -- even started back to back inside one second.
+    a, b = (payload["job"] for _code, payload in (first, second))
+    assert a != b
+    work = [pathlib.Path(jobs.directory(sim_dir, one)) for one in (a, b)]
+
+    for folder in work:
+        assert simulate.config_path(folder).is_file()  # its own config...
+        assert simulate.gerber_dir(folder).is_dir()  # ...its own gerbers...
+        assert jobs.read(sim_dir, folder.name).state == jobs.RUNNING
+    # ...its own control file, which is what makes a stop reach one of them...
+    controls = {runcontrol.control_path(simulate.config_path(f)) for f in work}
+    assert len(controls) == 2
+    # ...and its own outdir, so neither can archive the other's numbers.
+    outdirs = {
+        _outdir(simulate.config_path(folder).read_text(encoding="utf-8"))
+        for folder in work
+    }
+    assert outdirs == {"."}  # the run's own folder, relative to its config
+
+    # Nothing of a run is left in the folder the two of them share.
+    assert not os.path.isfile(os.path.join(sim_dir, "pcb.yaml"))
+    assert not os.path.isdir(os.path.join(sim_dir, "gerbers"))
+
+
+def _outdir(config_text):
+    for line in config_text.splitlines():
+        if line.startswith("outdir:"):
+            return line.split(":", 1)[1].strip()
+    raise AssertionError("the config names no outdir")
+
+
+def test_two_runs_started_in_one_second_do_not_get_one_folder():
+    """The id is a timestamp and the folder is the run, so simultaneous starts
+    would share every file again. Whoever creates the directory keeps it; the
+    loser takes the next free second."""
+    sim_dir = tempfile.mkdtemp(prefix="agent_ids_")
+    now = time.time()
+    minted = [jobs.new_id(sim_dir, now) for _ in range(3)]
+    assert len(set(minted)) == 3
+    assert minted == sorted(minted)  # still timestamps, still in start order
+    for stamp in minted:
+        assert os.path.isdir(jobs.directory(sim_dir, stamp))
+
+
+def test_a_stop_reaches_the_job_it_names_and_not_the_other_run():
+    """Two runs on one board poll two control files. Posting to the board's
+    old shared path would have ended both -- which is what the refusal this
+    replaces existed to prevent."""
+    sim_dir = tempfile.mkdtemp(prefix="agent_stop_")
+    stamps = []
+    for _ in range(2):
+        stamp = jobs.new_id(sim_dir)
+        jobs.write(
+            sim_dir,
+            jobs.Job(
+                id=stamp,
+                state=jobs.RUNNING,
+                pid=os.getpid(),  # certainly alive
+                board="/nowhere/b.kicad_pcb",
+                started=time.time(),
+            ),
+        )
+        stamps.append(stamp)
+
+    real = run_verb.kicad.sim_dir
+    run_verb.kicad.sim_dir = lambda _path: sim_dir
+    try:
+        payload = run_verb._stop(_Args(job=stamps[0]))
+    finally:
+        run_verb.kicad.sim_dir = real
+    assert payload["posted"] and payload["job"] == stamps[0]
+
+    control = [
+        runcontrol.control_path(simulate.config_path(jobs.directory(sim_dir, s)))
+        for s in stamps
+    ]
+    with open(control[0], "rb") as handle:
+        assert handle.read() == runcontrol.STOP
+    assert not os.path.exists(control[1])  # the other run was never asked
 
 
 # --------------------------------------------------------------------------- #
 # start: what it does
 #
 # "a start succeeds" is not a core test: whether a board can run at all is the
-# product's answer (its markers must be the ports it needs), and the fixture
-# boards are antennas. That half is plugins/antenna/tests/test_agent_start.py.
+# product's answer (its markers must be the ports it needs), and the fixtures
+# are one board per topology -- kicad_board.runnable is how the one test above
+# that does need a start finds this flow's. The rest of that half is
+# plugins/antenna/tests/test_agent_start.py.
 # --------------------------------------------------------------------------- #
 def test_a_worker_that_dies_at_once_is_reported_failed_not_running_forever():
     """The failure that has actually happened: the child could not import the
@@ -299,6 +370,27 @@ def test_status_does_not_report_the_listed_run_as_a_second_one():
         assert run_verb._others(sim_dir, []) == [claim.label]
     finally:
         runlock.release(claim)
+
+
+def test_status_says_which_run_is_which():
+    """Five runs of one board were five timestamps; the job's label (the
+    settings file it ran, a sweep's knob) is what tells them apart -- and a
+    record written before there was one still lists."""
+    sim_dir = tempfile.mkdtemp(prefix="agent_label_")
+    for stamp, label in (("20260101-000000", "fine25.yaml"), ("20260101-000001", "")):
+        jobs.write(
+            sim_dir,
+            jobs.Job(id=stamp, state=jobs.DONE, pid=0, board="b", label=label),
+        )
+    real = run_verb.kicad.sim_dir
+    run_verb.kicad.sim_dir = lambda _path: sim_dir
+    try:
+        payload = run_verb._status(_Args())
+    finally:
+        run_verb.kicad.sim_dir = real
+    text = "\n".join(run_verb.lines(payload))
+    assert "fine25.yaml" in text
+    assert "20260101-000001" in text
 
 
 def test_the_log_resumes_from_where_it_stopped():
@@ -464,6 +556,68 @@ def test_a_grid_only_run_says_that_rather_than_no_such_run():
         assert "--grid-only" in str(exc) and "run log" in str(exc)
 
 
+def test_a_cell_scan_job_points_show_at_cells():
+    sim_dir = tempfile.mkdtemp(prefix="agent_cellscan_")
+    folder = _archived(sim_dir, "20261010-120000", kinds=())
+    _scan_into(folder)
+    try:
+        results_verb._dump(sim_dir, _Args(job="20261010-120000"))
+        assert False, "a scan was read as a report"
+    except RuntimeError as exc:
+        assert "--cell-scan" in str(exc) and "results cells" in str(exc)
+
+
+def test_results_cells_reads_the_newest_scan_and_the_lattice_built():
+    sim_dir = tempfile.mkdtemp(prefix="agent_cells_")
+    _scan_into(_archived(sim_dir, "20261010-120000", kinds=()))
+    grid = (
+        _archived(sim_dir, "20261010-130000", kinds=()) / simulate.DUMPS[simulate.GRID]
+    )
+    grid.write_text(
+        'window.FDTD={s:{"grid":{},"mesh":{"version":1,"cell_mm":0.65,'
+        '"pinned":true,"refit":{"asked_cell_mm":0.3},"rule":{"cell_mm":0.5,'
+        '"bound":"copper","terms":[{"id":"copper","mm":0.5,"text":"copper / 2"}]}}}};',
+        encoding="utf-8",
+    )
+    payload = results_verb._cells(sim_dir, _Args(topic="cells"))
+    assert payload["scan"]["auto_mm"] == 0.5
+    assert payload["scan"]["stops"][0] == 1, "coarsest first"
+    assert payload["used"]["cell_mm"] == 0.65
+    text = "\n".join(results_verb.lines(payload))
+    assert "* 0.5 mm · 145 × 138 × 42" in text
+    assert "re-meshed from 0.3 mm" in text and "adv.cell_mm" in text
+
+
+def test_results_cells_with_nothing_to_read_says_how_to_scan():
+    sim_dir = tempfile.mkdtemp(prefix="agent_nocells_")
+    try:
+        results_verb._cells(sim_dir, _Args(topic="cells"))
+        assert False
+    except RuntimeError as exc:
+        assert "--cell-scan" in str(exc)
+
+
+def test_run_start_takes_one_mode_and_a_range_only_with_a_scan():
+    code, _out, err = clirun.run(
+        ["run", "start", "--board", "b.kicad_pcb", "--grid-only", "--cell-scan"]
+    )
+    assert code != 0 and "not allowed with" in err
+    args = _Args(cell_scan=False, grid_only=False, cell_range="0.2:0.6")
+    try:
+        run_verb._mode(args)
+        assert False, "a range without a scan was accepted"
+    except RuntimeError as exc:
+        assert "--cell-scan" in str(exc)
+    assert (
+        run_verb._mode(_Args(cell_scan=True, grid_only=False, cell_range=None))
+        == "cells"
+    )
+    assert (
+        run_verb._mode(_Args(cell_scan=False, grid_only=True, cell_range=None))
+        == "grid"
+    )
+
+
 def test_a_run_that_archived_nothing_is_not_offered_as_one_that_did():
     """A run that failed, or was stopped during the mesh pass, leaves a folder
     and no report. Its id is good, so "no such run" would be a lie -- and it
@@ -478,6 +632,39 @@ def test_a_run_that_archived_nothing_is_not_offered_as_one_that_did():
     except RuntimeError as exc:
         assert "wrote no report" in str(exc) and "run status" in str(exc)
     assert results_verb.results.stamps(sim_dir) == ["20260905-171402"]
+
+
+def test_a_job_of_another_kind_answers_with_its_own_summary():
+    """A product's own job (a designer's sweep) is many runs under its own
+    work folder. It never has one report of its own, so "wrote no report --
+    it ended before the first one" was false for every such job -- and "see
+    its log" was an error for a job that had finished fine. It answers with
+    the summary it left in its record, exit 0."""
+    sim_dir = tempfile.mkdtemp(prefix="agent_kind_")
+    jobs.write(
+        sim_dir,
+        jobs.Job(
+            id="20260905-162223",
+            state=jobs.DONE,
+            pid=0,
+            board="b.kicad_pcb",
+            kind="some-pass",
+            workdir="/pass",
+        ),
+    )
+    was = results_verb.kicad.sim_dir
+    results_verb.kicad.sim_dir = lambda _board: sim_dir
+    try:
+        pending = results_verb.run(_Args(job="20260905-162223"))
+        assert pending["summary"] == [] and pending["kind"] == "some-pass"
+        text = "\n".join(results_verb.lines(pending))
+        assert "No summary yet" in text and "/pass" in text and "run log" in text
+
+        jobs.set_summary(sim_dir, "20260905-162223", ["Best: gap 0.2 mm."])
+        done = results_verb.run(_Args(job="20260905-162223"))
+        assert results_verb.lines(done)[2] == "Best: gap 0.2 mm."
+    finally:
+        results_verb.kicad.sim_dir = was
 
 
 def test_a_run_the_window_started_is_readable_but_has_no_state():
@@ -547,10 +734,11 @@ def test_a_job_record_without_a_form_falls_back_rather_than_scoring_nothing():
 
 def test_why_there_is_no_verdict_table_is_said_rather_than_left_blank():
     """Three ways to have no table, and a reader who saw an empty space would
-    not know which: no form at all, a flow that designs for nothing, and a run
-    too short to have an impedance sweep in it yet."""
+    not know which: no form at all, a form that designs for nothing, and a run
+    with nothing in it yet that the target is read from -- too short to have
+    swept, or short of a port the target is measured across."""
     empty = tempfile.mkdtemp(prefix="agent_judge_none_")
-    assert "settings.yaml" in results_verb._judge(_Runjob(""), empty, "dump.js")[2]
+    assert settings.FILENAME in results_verb._judge(_Runjob(""), empty, "dump.js")[2]
 
     sim_dir = tempfile.mkdtemp(prefix="agent_judge_why_")
     settings.save(sim_dir, FORM)
@@ -559,7 +747,7 @@ def test_why_there_is_no_verdict_table_is_said_rather_than_left_blank():
 
     unscored = results_verb._judge(_Runjob("Wi-Fi 2.4 GHz", scored=None), sim_dir, "d")
     assert unscored[0] is None
-    assert "Wi-Fi 2.4 GHz" in unscored[2] and "impedance sweep" in unscored[2]
+    assert "Wi-Fi 2.4 GHz" in unscored[2] and "first sweep" in unscored[2]
 
 
 def test_a_verdict_row_prints_the_frequency_the_scorer_read_it_at():
@@ -603,8 +791,9 @@ def test_a_verdict_row_prints_the_frequency_the_scorer_read_it_at():
 def test_a_result_says_where_its_numbers_are_or_how_to_ask_for_them():
     """The dump this verb names is a page's payload and no parser will take it,
     so a caller that wanted the arrays is one line away from either the file
-    that holds them or the key that would have written it. "There is no JSON"
-    on its own would leave an agent with nowhere to go."""
+    that holds them or the verb that would have written it. "There is no JSON"
+    on its own would leave an agent with nowhere to go -- and since every
+    ``run start`` writes one, a result without one was the window's."""
     base = {
         "dump": "d.js",
         "stamp": "",
@@ -616,7 +805,7 @@ def test_a_result_says_where_its_numbers_are_or_how_to_ask_for_them():
     written = "\n".join(results_verb.lines(dict(base, data="/x/1/pcb_data.json")))
     assert "Read it: /x/1/pcb_data.json" in written
     missing = "\n".join(results_verb.lines(dict(base, data=None)))
-    assert "output_json: true" in missing and "settings.yaml" in missing
+    assert "not started from here" in missing and "run start" in missing
 
 
 class _Runjob:
@@ -667,6 +856,7 @@ class _Args:
         self.job = None
         self.since = 0
         self.severity = None
+        self.topic = "show"
         self.__dict__.update(fields)
 
 
@@ -679,6 +869,12 @@ def _archived(sim_dir, stamp, kinds=(simulate.REPORT,)):
     for kind in kinds:
         (folder / simulate.DUMPS[kind]).write_text("window.FDTD={}", encoding="utf-8")
     return folder
+
+
+def _scan_into(folder):
+    """The monopole's checked-in cell scan, where a scan job leaves it."""
+    src = pathlib.Path(__file__).resolve().parent / "cellscan_monopole.js"
+    (folder / simulate.CELLSCAN_DUMP).write_text(src.read_text(), encoding="utf-8")
 
 
 def _recorded_run(sim_dir, stamp, form):
@@ -720,12 +916,12 @@ def _without_spawning(argv):
     """Everything ``run start`` does except let go of a detached worker. The
     solver itself is the one part of this that costs minutes, and it is the
     one part nothing here is testing."""
-    real, spawned = run_verb._spawn, []
-    run_verb._spawn = lambda sim_dir, job_id: spawned.append((sim_dir, job_id))
+    real, spawned = run_verb.spawn_worker, []
+    run_verb.spawn_worker = lambda sim_dir, job_id: spawned.append((sim_dir, job_id))
     try:
         return _payload(argv)
     finally:
-        run_verb._spawn = real
+        run_verb.spawn_worker = real
 
 
 if __name__ == "__main__":

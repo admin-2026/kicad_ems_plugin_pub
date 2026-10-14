@@ -9,17 +9,6 @@
      live in css/theme.css (body.split), shared with the grid and scattering
      pages; what is left here is this page's own furniture. */
   #runline{margin:10px 0 2px}
-  /* The Smith chart is square by construction, so it takes its height from
-     its own width rather than the plots' fixed 240 px band. */
-  #smith{height:auto;aspect-ratio:1/1}
-  #smithout{font-family:var(--font-mono);font-size:11.5px;color:var(--ink-2);
-            font-variant-numeric:tabular-nums;min-height:2.6em;margin:7px 0 2px}
-  /* Rows of view controls under a panel: same rhythm as a toggle row. */
-  .ctlrow{display:flex;align-items:center;gap:9px;margin-top:8px;
-          font-size:12px;color:var(--ink-3)}
-  .ctlrow input[type=range]{flex:1}
-  .ctlrow .n{font-family:var(--font-mono);color:var(--ink-2);min-width:3.2em;
-             text-align:right;font-variant-numeric:tabular-nums}
 </style>
 </head>
 <body class="split">
@@ -35,9 +24,13 @@
     &nbsp;&middot;&nbsp; left-drag rotate &middot; wheel-drag pan &middot; scroll zoom
   </div>
 </div>
-<!-- The column reads top to bottom as four groups, each under a .grp label:
-     what the port sees (the one swept quantity in its four views -- the two
-     impedance views, Z(f) and its locus, first, then the two match views),
+<!-- The column reads top to bottom: the run (the set it belongs to, its
+     design target), then on a run with several ports what is read across all
+     of them and the list that picks one port or beam -- and from there down,
+     everything follows that pick: its summary, then four groups, each under
+     a .grp label: what the port sees (the one swept quantity in its four
+     views -- the two impedance views, Z(f) and its locus, first, then the two
+     match views),
      what the antenna radiates (the far field and its figures of merit), the
      current on the conductors with the geometry carrying it, and last the
      controls for the 3D view. A group whose panels are all hidden -- no wire
@@ -55,9 +48,6 @@
     <div class="rl-hint">click a row &middot; &larr;/&rarr; step</div>
     <div class="rv-detail" id="rundetail"></div>
   </div>
-  <div class="metrics" id="summary"></div>
-  <div class="info" id="summarymsg"></div>
-  <div class="info" id="runline"></div>
   <!-- How this run measured up against the target it was designed for, when
        whoever ran it said what that was (js/verdicts.js: the verdicts are
        scored there, never here). Hidden on a run that carries none -- and on
@@ -69,15 +59,73 @@
     <div class="rv-detail" id="verdicttable"></div>
   </div>
 
+  <!-- What only a run with several ports has, read across all of them: the
+       scan the beams make together, the S matrix between the ports, and how
+       alike their patterns are. Nothing here follows the view list below. -->
+  <div id="arraysec" style="display:none">
+    <div class="grp">Ports &amp; beams</div>
+    <div id="scansec" style="display:none">
+      <h2>Scan</h2>
+      <div class="info" id="scantable"></div>
+    </div>
+    <h2>S-parameters between the ports</h2>
+    <div id="asleg"></div>
+    <canvas id="asmag" class="plot"></canvas>
+    <div id="asphsec" style="display:none">
+      <h2>Phase</h2>
+      <canvas id="asph" class="plot"></canvas>
+    </div>
+    <div id="mimosec" style="display:none">
+      <h2>Port correlation &amp; efficiency</h2>
+      <div class="info" id="mimotable"></div>
+      <div class="info">Envelope correlation of each pair of embedded
+      patterns (each port driven, the others terminated), from the patterns
+      themselves and, in brackets, from S as if the board were lossless — the
+      datasheet shortcut, optimistic on a lossy board. Total efficiency: what
+      a port radiates of what it is offered.</div>
+    </div>
+  </div>
+
+  <!-- A run with several ports (docs/proposal-antenna-arrays.md): which of
+       its reports everything below draws -- each port's embedded pattern (the
+       others terminated), then each beam. The first port is what the top of
+       the dump is. Hidden on a one-port run. -->
+  <div id="viewswitch" style="display:none">
+    <div class="grp">Selected port or beam</div>
+    <h2>Select a port or beam</h2>
+    <div id="viewlist" class="vlist"></div>
+    <div class="rl-hint">click to draw it</div>
+  </div>
+  <div class="metrics" id="summary"></div>
+  <div class="info" id="summarymsg"></div>
+  <div class="info" id="runline"></div>
   <!-- Everything the selected run draws. It goes away as a block when that
        run has nothing to show, so no group label is left standing over a gap. -->
   <div id="panels">
+  <!-- The beam drawn: each driven port's active reflection with all of them
+       on (a beam view only). -->
+  <div id="beamsec" style="display:none">
+    <h2>This beam</h2>
+    <div class="info" id="beamrows"></div>
+  </div>
   <div class="grp">Port match</div>
+  <!-- A beam's match (a beam view only): no one port's impedance describes
+       it, so it takes the single-port panels' place. -->
+  <div id="beammatch" style="display:none">
+    <h2>Active reflection</h2>
+    <canvas id="beamplot" class="plot"></canvas>
+    <div class="info">What comes back with the whole beam on, the drive held
+    at its weights at the pattern frequency. TARC is the beam's own figure:
+    all the power returned over all the power offered. Each port's active
+    |Γ| adds its neighbours' coupling to its own echo, so a weakly driven
+    port can rise above 0 dB — it takes in more than it is offered.</div>
+  </div>
+  <div id="portmatch">
   <h2>Input impedance</h2>
   <canvas id="zplot" class="plot"></canvas>
   <h2>Smith chart</h2>
-  <canvas id="smith" class="plot"></canvas>
-  <div class="info" id="smithout"></div>
+  <canvas id="smith" class="plot smith"></canvas>
+  <div class="smithout" id="smithout"></div>
   <div class="info">Reflection
   coefficient over the swept band, normalized to the port reference. The line
   darkens toward the low end of the sweep (see the frequency key), the ring
@@ -88,11 +136,12 @@
   <canvas id="splot" class="plot"></canvas>
   <h2>VSWR</h2>
   <canvas id="vswr" class="plot"></canvas>
+  </div>
 
   <div class="grp">Radiation</div>
   <h2>Antenna metrics</h2>
   <div class="info" id="metrics"></div>
-  <h2>Principal planes</h2>
+  <h2>Pattern cuts</h2>
   <canvas id="planes" class="plot"></canvas>
   <div id="polsec" style="display:none">
     <h2>Polarization ellipse</h2>
@@ -136,9 +185,9 @@
   </label>
   <div id="patColorRow" class="ctlrow" style="display:none">
     <span>Color</span>
-    <label class="togglerow" style="margin:0;padding:4px 6px;gap:6px">
+    <label class="togglerow">
       <input type="radio" name="patColor" value="dir" checked>directivity</label>
-    <label class="togglerow" style="margin:0;padding:4px 6px;gap:6px">
+    <label class="togglerow">
       <input type="radio" name="patColor" value="pol">polarization</label>
   </div>
   <div class="ctlrow">
@@ -158,6 +207,7 @@
 <script src="js/smith.js"></script>
 <script src="js/board3d.js"></script>
 <script src="js/budget.js"></script>
+<script src="js/sparams.js"></script>
 <script src="js/report.js"></script>
 </body>
 </html>

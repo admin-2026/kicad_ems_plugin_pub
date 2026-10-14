@@ -109,6 +109,12 @@ newer one saved, and the box reports that too.</p>
   <tr><td>The image's KiCad is older than yours</td><td>Press
       <span class="path">Rebuild image</span>. Until you do, it cannot read
       boards this KiCad saves.</td></tr>
+  <tr><td>This project has its own Dockerfile and no image built from it</td>
+      <td>Press <span class="path">Build image</span>. That board's solves run
+      in the image built from its own recipe.</td></tr>
+  <tr><td>That Dockerfile has changed since its image was built</td><td>Press
+      <span class="path">Rebuild image</span>, or the edit does not reach a
+      run.</td></tr>
 </table>
 
 <h2>What is inside, and what it can see</h2>
@@ -152,6 +158,22 @@ alone works — and <span class="path">--rm</span> means nothing is left behind
 when the command finishes. Add <span class="path">--network none</span> to cut
 the container off from the network as a solve started by this window is.</p>
 
+<p><strong>A project with a recipe of its own is a different image.</strong>
+Those commands name <span class="path">antenna-workbench:latest</span>, which is the image
+this install builds; a board whose folder holds a
+<span class="path">&lt;product&gt;.Dockerfile</span> (see <em>Keep the recipe
+with the project</em> below) runs in an image tagged after that folder
+instead, so a shell started in <span class="path">antenna-workbench:latest</span> is not the
+container that board's solves use. Ask which one it is rather than guessing
+the tag:</p>
+
+<p><code>antenna-agent docker status --board board.kicad_pcb</code></p>
+
+<p>The <span class="path">Image</span> row it prints — the same one the Docker
+box shows — is what goes in place of <span class="path">antenna-workbench:latest</span>:</p>
+
+<p><code>docker run --rm -it -v "$PWD:/work" &lt;the Image row&gt; bash</code></p>
+
 <h2>The recipe, if you want to change it</h2>
 
 <p>The image is built from a <span class="path">Dockerfile</span> that ships
@@ -160,24 +182,16 @@ inside this plugin, at</p>
 <p class="path">&lt;the installed plugin&gt;/emkit/sim/container/Dockerfile</p>
 
 <p>Where the installed plugin is depends on where KiCad keeps its plugins, so
-the window prints the whole path rather than describing it: it is the first line
-of the <span class="path">Image build log</span> at the foot of the About page,
-ready to be selected and copied. The command line's
-<span class="path">docker status</span> prints the same path.</p>
+the window prints the whole path rather than describing it: it is the line under
+the buttons in the Docker box, which names whichever file this board's image is
+built from. The command line's <span class="path">docker status</span> prints
+the same path.</p>
 
 <p>It is a plain text file with a comment above every step saying why that step
 is there. Edit it — a package your board needs, a different base, an extra tool
 to work with inside the container — and press
 <span class="path">Rebuild image</span>; the button builds whatever the file now
 says. Nothing else has to be told.</p>
-
-<p><strong>No agent is in the image</strong>, and that is on purpose: which one,
-on what terms and billed to whose account is not ours to decide for you. The
-file has a commented block, just before the last few lines, saying where to put
-yours and what a container running one needs that a solve does not — a network,
-since a solve is started with no network at all, and its API key, which belongs
-on the <span class="path">docker run</span> that starts it and never in the
-recipe. A key written into the file is in the image, and stays there.</p>
 
 <p>To add a tool, put one more step after the block that installs KiCad — this
 one adds <span class="path">gerbv</span>, a gerber viewer, so that what a run
@@ -195,8 +209,42 @@ the lists would otherwise stay in the layer for good.</p>
 <p>Two things to leave alone unless you mean them: the KiCad in the image must
 not be older than the one you run (it could not read your boards), and the
 <span class="path">COPY</span> lines are what put this plugin, the solver and
-their licences inside. An upgrade of the plugin replaces this file, so keep a
-copy of any edit you want to survive one.</p>
+their licences inside. An upgrade of the plugin replaces this file — which is
+what the next section is for.</p>
+
+<h2>Keep the recipe with the project</h2>
+
+<p>An edit made in the install is an edit for every board, and an upgrade
+overwrites it. <span class="path">Use this project's own container</span> — the
+third button in the box — puts a copy beside the board instead, as
+<span class="path">&lt;product&gt;.Dockerfile</span> in the project folder. The
+line under the buttons then names that file rather than the install's, and the
+button reads <span class="path">Using this project's own container</span> and
+greys: a second press could only write over what you have since edited.</p>
+
+<p><strong>The file being there is the whole of the switch.</strong> From then
+on that board's solves are built from it and run in an image of that project's
+own, and every other board goes on using the install's. Edit the copy, press
+<span class="path">Rebuild image</span>, and the box says
+<span class="path">recipe_changed</span> any time the two have parted company
+since. Nothing is ever built without you pressing something.</p>
+
+<p>The copy is the whole recipe, so everything above applies to it unchanged —
+including the build context, which the plugin stages: it holds the plugin, the
+solver builds and the two licences, and <em>not</em> the project folder. A
+<span class="path">COPY</span> of one of your own files will not find it.</p>
+
+<p>If all you want is one more tool on top of the image you already have,
+delete the copied contents and leave three lines:</p>
+
+<p><code>ARG BASE</code><br>
+<code>FROM ${BASE}</code><br>
+<code>RUN apt-get update &amp;&amp; apt-get install -y --no-install-recommends
+gerbv &amp;&amp; rm -rf /var/lib/apt/lists/*</code></p>
+
+<p><span class="path">BASE</span> is filled in by the build with the image this
+install made, so the file names no version, survives a plugin upgrade, and
+builds in seconds rather than installing KiCad again.</p>
 
 <div class="note"><strong>Stop and Snapshot still work.</strong> They travel
 through a file in the run folder rather than through the operating system, so

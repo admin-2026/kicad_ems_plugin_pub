@@ -43,6 +43,15 @@ drop the others'.
 from pathlib import Path
 
 from .. import product
+from . import workfiles
+
+# What the file is called: this flow's own (``workfiles``), not a name spelled
+# here. Two plugins built out of this core may be installed at once and opened
+# on the same board, and they do not hold the same form -- one shared name is
+# each window overwriting the other's whenever it closes. Everything that has
+# to *say* the name (a verb's --help, the guide, the help pages) reads it from
+# here rather than spelling it again.
+FILENAME = workfiles.SETTINGS
 
 _HEADER = (
     f"# {product.NAME} saved settings -- the form a run is built from.\n"
@@ -53,29 +62,76 @@ _HEADER = (
 
 
 def path(directory):
-    """Where the settings live -- ``settings.yaml`` inside the board's
+    """Where the settings live -- :data:`FILENAME` inside the board's
     ``simulation`` folder, so each project keeps its own form."""
-    return Path(directory) / "settings.yaml"
+    return Path(directory) / FILENAME
 
 
 # --------------------------------------------------------------------------- #
 # Flat "key: value" YAML (all values are strings)
 # --------------------------------------------------------------------------- #
-def _dump(data):
+def _dump(data, notes=None):
     lines = []
     for key, val in data.items():
-        lines.append(f"{key}:" if val == "" else f"{key}: {val}")
+        if notes and key in notes:
+            # A comment line: what a writer has to say *about* a key, e.g.
+            # which stackup layer a material row is. Rewritten away by the
+            # window's own save, like every other comment here.
+            lines.append(f"# {notes[key]}")
+        lines.append(f"{key}:" if val == "" else f"{key}: {_quoted(val)}")
     return _HEADER + "\n".join(lines) + "\n"
 
 
-def _parse(text):
-    data = {}
-    for line in text.splitlines():
+def _quoted(value):
+    """``value`` as it has to be written to read back as itself: in quotes
+    when, bare, it would read as something else -- a ``#`` after a space (a
+    comment), a quote at either end, or space at either end."""
+    bare = (
+        " #" in value
+        or "\t#" in value
+        or value[:1] in "'\"#"
+        or value[-1:] in "'\""
+        or value != value.strip()
+    )
+    if not bare:
+        return value
+    # ponytail: no escapes -- a value holding both kinds of quote and a
+    # comment marker would not round-trip; nothing the plugin writes does.
+    return f"'{value}'" if '"' in value else f'"{value}"'
+
+
+def _value(text):
+    """A value as YAML reads a plain flow scalar: one pair of matching quotes
+    taken off (and whatever follows the closing one is a comment), otherwise
+    cut at a ``#`` that follows whitespace."""
+    text = text.strip()
+    if text[:1] in ("'", '"'):
+        end = text.find(text[0], 1)
+        if end > 0:
+            return text[1:end]
+    for i, char in enumerate(text):
+        if char == "#" and (i == 0 or text[i - 1] in " \t"):
+            return text[:i].rstrip()
+    return text
+
+
+def _parse(text, strict=False):
+    """The form in ``text``. ``strict`` (a file somebody named) refuses a key
+    written twice, naming both lines, rather than letting the last one win
+    unnoticed."""
+    data, seen = {}, {}
+    for number, line in enumerate(text.lstrip("\ufeff").splitlines(), start=1):
         stripped = line.strip()
         if not stripped or stripped.startswith("#") or ":" not in line:
             continue
         key, val = line.split(":", 1)
-        data[key.strip()] = val.strip()
+        key = key.strip()
+        if strict and key in seen:
+            raise RuntimeError(
+                f"{key} is set twice, on lines {seen[key]} and {number} — say it once"
+            )
+        seen[key] = number
+        data[key] = _value(val)
     return data
 
 
@@ -94,19 +150,24 @@ def read(file_path):
     (``run start --settings``) is told why that one could not be read, rather
     than being handed the empty dict a missing file means to the window."""
     try:
-        data = _parse(Path(file_path).read_text(encoding="utf-8"))
+        text = Path(file_path).read_text(encoding="utf-8")
     except (OSError, UnicodeDecodeError) as exc:
         raise RuntimeError(f"cannot read the settings file {file_path}: {exc}") from exc
+    try:
+        data = _parse(text, strict=True)
+    except RuntimeError as exc:
+        raise RuntimeError(f"{file_path}: {exc}") from None
     if not data:
         raise RuntimeError(f"{file_path} holds no settings: it is empty")
     return data
 
 
-def write(file_path, data):
-    """Write ``data`` as the flat form file at ``file_path``."""
+def write(file_path, data, notes=None):
+    """Write ``data`` as the flat form file at ``file_path``. ``notes`` maps a
+    key to a comment line written above it."""
     target = Path(file_path)
     target.parent.mkdir(parents=True, exist_ok=True)
-    target.write_text(_dump(data), encoding="utf-8")
+    target.write_text(_dump(data, notes), encoding="utf-8")
     return str(target)
 
 

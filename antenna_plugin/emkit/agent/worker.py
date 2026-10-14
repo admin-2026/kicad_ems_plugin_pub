@@ -24,13 +24,29 @@ import os
 import sys
 import time
 
-from ..sim import jobs, launch, runinfo, runlock, runner, runsession, simulate
+from ..sim import (
+    diagnostics,
+    jobs,
+    launch,
+    runinfo,
+    runlock,
+    runner,
+    runsession,
+    simulate,
+)
 
 # What this pass calls itself in the board's lock directory -- the phrase a
 # window's "something else is already running" warning will show. A noun
 # phrase somebody can act on, and it names the frontend, because "stop it"
 # means going somewhere different for each.
 LABEL = "a simulation run started from the command line"
+
+
+def claim_label(job):
+    """``LABEL``, and which pass it is when the job says (its own label --
+    a product's sweep names the part and the knob it walks), so a window's
+    warning names the pass rather than only the frontend."""
+    return f"{LABEL} ({job.label})" if job.label else LABEL
 
 
 def main(argv=None):
@@ -52,19 +68,27 @@ def main(argv=None):
     # Line-buffered and explicitly UTF-8: a poller reads this while it is
     # being written, and the solver's output is not guaranteed to be ASCII on
     # a console whose codepage is not.
-    log = open(
-        jobs.log_path(sim_dir, job_id),
-        "w",
-        encoding="utf-8",
-        errors="replace",
-        buffering=1,
+    log = _Kept(
+        open(
+            jobs.log_path(sim_dir, job_id),
+            "w",
+            encoding="utf-8",
+            errors="replace",
+            buffering=1,
+        ),
+        diagnostics.policy_for(job.form),
     )
     # Claimed *here*, not by ``run start``: the claim names a pid, and the
     # process that started this one is already gone. Until this lands the job
     # file is the only record, which is what its startup grace is for.
-    claim = runlock.claim(sim_dir, LABEL)
+    claim = runlock.claim(sim_dir, claim_label(job))
     try:
-        _solve(sim_dir, job, log)
+        if job.kind == jobs.Job._field_defaults["kind"]:
+            _solve(sim_dir, job, log)
+        else:
+            # A kind the product registered: it does the work and says how it
+            # ended, and the record is written here as for any run.
+            _finish(sim_dir, job, _handler(job.kind)(sim_dir, job, log), "")
     except Exception as exc:  # every failure ends the job; none escape silently
         log.write(f"ERROR: {exc}\n")
         _finish(sim_dir, job, jobs.FAILED, str(exc))
@@ -75,26 +99,63 @@ def main(argv=None):
     return 0
 
 
+class _Kept:
+    """The job's log, with the lines the flow expects said as notes
+    (``diagnostics.LogPolicy.shown``) -- whichever kind of job is writing."""
+
+    def __init__(self, log, policy):
+        self._log, self._policy = log, policy
+
+    def write(self, text):
+        self._log.write(
+            "".join(self._policy.shown(line) for line in text.splitlines(keepends=True))
+        )
+
+    def close(self):
+        self._log.close()
+
+
+def _handler(kind):
+    """The product's worker for a job of ``kind`` (``runjob.job_kinds``),
+    refused by name when this install has none -- a job file written by
+    another version, or by another product sharing the board."""
+    from ... import runjob
+
+    handler = dict(runjob.job_kinds()).get(kind)
+    if handler is None:
+        raise RuntimeError(f"this install cannot run a job of kind {kind!r}")
+    return handler
+
+
 def _solve(sim_dir, job, log):
-    # How this machine starts a solve -- natively, or inside a container. The
-    # decision is made here, in the process that launches it, and not by
-    # `run start`: the two are different processes and a preference could have
-    # changed between them, but more to the point a launcher names a container
-    # that only this process can kill.
-    launcher = launch.prepare(job.docker)
+    # How this machine starts a solve -- natively, or inside a container, and
+    # in which image (the project may keep a recipe of its own beside the
+    # board, which is what job.board's folder is asked about). The decision is
+    # made here, in the process that launches it, and not by `run start`: the
+    # two are different processes and a preference could have changed between
+    # them, but more to the point a launcher names a container that only this
+    # process can kill.
+    launcher = launch.prepare(job.docker, project=os.path.dirname(job.board))
     log.write(launcher.label + "\n")
-    stamp = job.id
+    # The run's own folder, which is where `run start` put everything this
+    # needs: the config, the gerbers it names, and the outdir the solver writes
+    # its dumps into. So the run drives that folder rather than the board's,
+    # and nothing it touches belongs to another run on the same board
+    # (docs/parallel-runs.md). No stamp goes with it for the same reason --
+    # the dumps land where they are kept, so there is nothing to archive.
+    work = jobs.directory(sim_dir, job.id)
     reports = []  # every report archived, newest last
     session = runsession.RunSession(
         on_line=lambda text: log.write(text + "\n"),
-        on_outputs=lambda sample: _archive(sim_dir, job, stamp, log, reports),
+        on_outputs=lambda sample: _archive(work, job, log, reports),
     )
     runner.solve(
         session,
         launcher,
-        sim_dir,
-        stamp,
-        grid_only=job.grid_only,
+        work,
+        None,
+        mode=job.mode,
+        cell_range=job.cell_range or None,
         on_phase=lambda phase: _phase(sim_dir, job, phase),
         on_grid=lambda path: log.write(f"archived the grid preview to {path}\n"),
     )
@@ -115,33 +176,35 @@ def _ended(reports):
     asked, and it is the answer the report page shows.
     """
     if not reports:
-        return jobs.DONE  # a grid-only run, which writes no report
+        return jobs.DONE  # a grid-only run or a cell scan: no report
     info = runinfo.read(reports[-1])
     return jobs.STOPPED if info and info.stop == "interrupted" else jobs.DONE
 
 
-def _archive(sim_dir, job, stamp, log, reports):
+def _archive(work, job, log, reports):
     """One set of outputs has landed -- a mid-run snapshot, or the run's final
     ones, which an interrupted run writes exactly the same way. Keep it, and
     score it against what the form this run was started from was aiming at.
+
+    The solver wrote it into ``work``, which is already the folder this run is
+    kept in, so "archiving" it is finding it there; what this is really for is
+    the scoring below and the log line that says a report exists.
 
     Never fatal: a run whose report could not be archived still ran, and the
     job should say so rather than look like a crash.
     """
     try:
-        dump = simulate.archive_dump(sim_dir, simulate.REPORT, stamp)
+        dump = simulate.archive_dump(work, simulate.REPORT)
     except OSError as exc:
         log.write(f"could not archive the report: {exc}\n")
         return
     reports.append(dump)
     log.write(f"archived the report to {dump}\n")
-    # The viewer is installed here rather than at start: a human handed the
-    # run's viewer_url needs the pages to exist, and this is the moment there
-    # is finally something for them to draw.
-    try:
-        simulate.install_viewer(sim_dir)
-    except OSError as exc:
-        log.write(f"could not install the viewer: {exc}\n")
+    # No viewer is installed here. A run started from a command line is read
+    # back as the bare JSON `run start` asks every one of its runs for, so
+    # copying three quarters of a megabyte of pages into the project would be
+    # for a reader that isn't coming. The window installs them when it opens a
+    # result, and `results show` links them where it finds them.
     try:
         from ... import runjob
 

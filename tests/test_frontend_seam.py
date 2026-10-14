@@ -5,7 +5,7 @@ The plugin has two front doors -- the toolbar button (``action_plugin`` ->
 one middle: ``sim/``, ``markers/``, ``config.py``, the product's ``runjob.py``.
 The middle is stdlib and pcbnew, no wx, which is the whole reason a verb can do
 what a button does. The rule that keeps it that way (see
-dev_docs/frontend-lazy-loading.md):
+docs/frontend-lazy-loading.md):
 
   * **nothing outside the GUI half imports anything in it** -- not at module
     level, not inside a function. A headless run worker that reaches a wx
@@ -40,7 +40,7 @@ def is_gui(dotted, source):
       * anything under a ``gui`` package, core's or the product's;
       * **anything whose module level says ``import wx``** -- whatever it is
         called and wherever it lives, so a widget written outside ``gui/``
-        (``update/strip.py``, ``cellsize/ui.py``) is the GUI half by
+        (``update/strip.py``) is the GUI half by
         construction and no list here has to be maintained. Only the module
         level counts: a wx import *inside* a function is the deferral this
         whole test is about, and a middle module may well have one

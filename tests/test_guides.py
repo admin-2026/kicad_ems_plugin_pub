@@ -38,6 +38,8 @@ cli = load("emkit.agent.cli")
 shim = load("emkit.agent.shim")
 verbs = load("emkit.agent.verbs")
 image = load("emkit.sim.container.image")
+settings = load("emkit.settings")
+settingsdoc = load("emkit.settingsdoc")
 
 wx = wx_stub.wx
 
@@ -97,6 +99,19 @@ def test_the_settings_guide_was_given_this_products_half():
     assert "{{" not in text, "an unsubstituted token reached the install"
 
 
+def test_the_settings_guide_names_this_products_settings_file():
+    """The page tells a reader which file the window rewrites, and that file is
+    this flow's own -- so the name is a token too, substituted at assemble time
+    like the shortcut and the image tag beside it.
+
+    Held here because ``tools/assemble.py`` has to spell the base name
+    (``SETTINGS_BASE``): it runs outside any package and cannot import
+    ``emkit/workfiles.py``, which is where that name really lives. If the two
+    ever part company, a user is pointed at a file that is not there."""
+    text = assert_page_loads(SETTINGS_PAGE)
+    assert settings.FILENAME in text
+
+
 def test_no_fragment_ships_as_a_page():
     """A ``.part.html`` is half a document -- no <html>, no stylesheet -- and
     is spliced, then dropped from the staged tree. One left behind is a file a
@@ -106,13 +121,39 @@ def test_no_fragment_ships_as_a_page():
     assert stray == [], f"fragments shipped as pages: {stray}"
 
 
-def test_it_names_every_advanced_field():
-    """The Advanced pane's numeric knobs, by the label the pane itself shows --
-    add a field to options.ADV_GROUPS and this is what says the guide has not
-    caught up."""
-    text = assert_page_loads(SETTINGS_PAGE)
-    for _key, label, _hint in options.ADV_FIELDS:
-        assert label in text, f"the settings guide does not name {label!r}"
+def test_it_has_a_row_for_every_advanced_field_and_picker():
+    """The Advanced pane's numeric knobs and closed lists, each on a row
+    tagged with its key and named the way the pane names it -- add a field to
+    options.ADV_GROUPS and this is what says the guide has not caught up. The
+    row is the knob's tooltip and its comment in config.yaml as well
+    (emkit.settingsdoc), so a knob with none is explained nowhere."""
+    assert_page_loads(SETTINGS_PAGE)
+    rows = settingsdoc.rows()
+    # This install's pane -- a field its own form owns is that box's row, and
+    # its own pickers (a design target, a topology) are not the pane's.
+    named = [(key, label) for key, label, _hint in options.adv_fields()]
+    pane = choices.SHARED + choices.WAVE + (choices.EXCITATION,)
+    named += [(pick.key, pick.label) for pick in pane]
+    for key, label in named:
+        assert key in rows, f"the settings guide has no row for {key}"
+        assert rows[key].label == label, f"{key}: {rows[key].label!r} != {label!r}"
+        assert rows[key].what and rows[key].default, key
+
+
+def test_a_rows_tooltip_and_comment_are_its_cells():
+    """What the window and config.yaml are handed: the row's own words,
+    plain text (no markup, the page's wrapping folded), and a comment the
+    runner skips -- every line a ``#`` at the key's indent, inside the width."""
+    row = settingsdoc.rows()["cell_max_mm"]
+    assert settingsdoc.tip("cell_max_mm") == f"{row.what}\nDefault: {row.default}"
+    assert "<" not in row.what and "  " not in row.what
+    lines = settingsdoc.comment("cell_max_mm", "    ")
+    assert lines[0] == f"    # {row.where}: {row.label}"
+    assert lines[-1] == f"    # Default: {row.default}"
+    for line in lines:
+        assert line.startswith("    # ") and len(line) <= settingsdoc.WIDTH, line
+    assert settingsdoc.tip("no_such_knob") == ""
+    assert settingsdoc.comment("no_such_knob") == []
 
 
 def test_it_names_every_advanced_group():
@@ -140,7 +181,7 @@ def test_it_quotes_the_speed_sliders_default_stop():
     Whitespace is normalised -- the guide wraps the caption over lines."""
     text = " ".join(assert_page_loads(SETTINGS_PAGE).split())
     assert options.SPEED_PRESETS[options.SPEED_DEFAULT].desc in text
-    assert len(options.SPEED_PRESETS) == 7, "the guide says seven stops"
+    assert len(options.SPEED_PRESETS) == 6, "the guide says six stops"
 
 
 # --------------------------------------------------------------------------- #
@@ -165,12 +206,22 @@ def test_it_names_every_verb_the_cli_offers():
     """The guide is the only thing a reader with a shell has, and agent/verbs
     is where a verb is really added -- so a verb (or a topic) that reached the
     parser and not the guide is caught here rather than by somebody typing
-    --help and finding something nobody documented."""
+    --help and finding something nobody documented.
+
+    On word boundaries, not as a substring: a one-word verb is a short word,
+    and ``port`` is inside ``ports``, ``report`` and ``supported``. A plain
+    ``in`` passed this page while the verb was undocumented -- a guard that
+    cannot fail for the shortest names is not guarding the ones most likely to
+    be forgotten.
+    """
+    import re
+
     text = " ".join(assert_page_loads(CLI_PAGE).split())
     for verb in verbs.VERBS:
         for topic in getattr(verb, "TOPICS", ()) or ("",):
             spelling = f"{verb.NAME} {topic}".strip()
-            assert spelling in text, f"the CLI guide does not name {spelling!r}"
+            found = re.search(rf"\b{re.escape(spelling)}\b", text)
+            assert found, f"the CLI guide does not name {spelling!r}"
 
 
 def test_every_option_its_examples_type_is_one_that_exists():

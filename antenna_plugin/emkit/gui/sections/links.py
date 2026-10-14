@@ -1,12 +1,12 @@
 """LinksSection: the project links on the About page.
 
 A titled box of label / link rows built straight from the link facts
-(emkit.links) — the source repository and the community chat, and
+(emkit.links) — the website and the source repository, and
 whatever else is added there later. Like the version table below it, this
 section decides nothing about *what* is worth showing: it renders the list that
 module hands it, so adding a link is a line there, not here.
 
-What to *use* the two of them for is the box below (sections.feedback): this
+What to *use* them for is the box below (sections.feedback): this
 one only says where the project is.
 
 All of today's addresses are published, so all are offered plainly, the URL

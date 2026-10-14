@@ -18,22 +18,42 @@ DOT_RADIUS_FRAC = 0.25  # feed-point dot radius, per mm of arrow half-base
 DOT_MIN_MM = 0.05  # ... clamped to stay visible/discreet (mm)
 DOT_MAX_MM = 0.4
 
+# The port number written under a marker's stem (port_label): the glyph height
+# per mm of arrow half-base, clamped so it stays legible on a hair-thin feed
+# without towering over a fat one, and the gap between the stem's tail and the
+# top of the text, in glyph heights.
+LABEL_SIZE_FRAC = 1.2
+LABEL_MIN_MM = 0.4
+LABEL_MAX_MM = 3.0
+LABEL_GAP_FRAC = 0.35
+
 
 def explicit_feed(x, y, dir_x, dir_y):
-    """Build the feed dict config.write_yaml consumes (``params['feed']``): a
-    point on the feed line plus the direction toward the antenna, in gerber
-    mm. That is the whole port -- the runner infers the trace axis and width
-    from the copper under the point and severs a one-cell gap on the simulation
-    grid, so there is no clearance rect to pass. Both feed producers -- the
-    placed feed marker (feed_marker.feed_dict) and the wizards
-    (design.geometry.Geometry.feed_dict) -- funnel through here, so the two
-    feeds are the same shape."""
+    """Build the feed dict config.write_yaml consumes (an entry of
+    ``params['ports']``): a point on the feed line plus the direction toward
+    the antenna, in gerber mm. That is the whole port -- the runner infers the
+    trace axis and width from the copper under the point and severs a one-cell
+    gap on the simulation grid, so there is no clearance rect to pass. Both
+    feed producers -- the placed feed marker (feed_marker.feed_dict) and the
+    wizards (design.geometry.Geometry.feed_dict) -- funnel through here, so the
+    two feeds are the same shape."""
     return {
         "x": round(x, 4),
         "y": round(y, 4),
         "dir_x": round(dir_x, 4),
         "dir_y": round(dir_y, 4),
     }
+
+
+def describe_feed(feed):
+    """A feed dict (:func:`explicit_feed`, gerber mm) as a caller reads it:
+    in **KiCad** mm, Y down, the frame every ``--at`` and every other answer
+    speaks -- "at (119.65, 100) mm, pointing (1, 0)". Gerber's Y is KiCad's
+    negated, and a sign read in the wrong frame is a port on the wrong side."""
+    return (
+        f"at ({feed['x']:g}, {-feed['y'] + 0.0:g}) mm, "
+        f"pointing ({feed['dir_x']:g}, {-feed['dir_y'] + 0.0:g})"
+    )
 
 
 def arrow_segments(cx, cy, half_w, tri_h, direction=(0.0, -1.0)):
@@ -74,6 +94,34 @@ def arrow_dot(cx, cy, half_w):
     out of their decode. The radius scales with the arrow and is clamped so it
     stays visible on a thin feed without swallowing a fat one."""
     return (cx, cy), min(max(DOT_RADIUS_FRAC * half_w, DOT_MIN_MM), DOT_MAX_MM)
+
+
+def port_label(cx, cy, half_w, port, direction=(0.0, -1.0)):
+    """The port number written under the stem of the arrow arrow_segments
+    builds, as ``(text, (x, y), size)`` in mm -- the digit centred on that
+    point, ``size`` its glyph height. None for a ``port`` of 0: a flow that
+    places one marker has nothing to number.
+
+    The number and nothing else: under an arrow that is plainly a port marker,
+    on a board where every other number is a designator, a bare ``2`` is the
+    shortest thing that can be read at the zoom a user works at.
+
+    It sits under the stem, on the arrow's own axis and clear of the tail, so
+    the marker stays one straight thing and the number cannot be read as
+    belonging to the marker next to it. The text scales with the arrow, and
+    like the feed dot it is drawn only -- every marker decode reads segments,
+    so what is written on a marker carries no geometry a run depends on.
+    """
+    if not port:
+        return None
+    dx, dy = direction
+    length = math.hypot(dx, dy)
+    if length <= 0:
+        raise ValueError("a feed arrow needs a direction to point in")
+    dx, dy = -dx / length, -dy / length  # down the stem, away from the head
+    size = min(max(LABEL_SIZE_FRAC * half_w, LABEL_MIN_MM), LABEL_MAX_MM)
+    along = half_w + (LABEL_GAP_FRAC + 0.5) * size  # the tail, a gap, then half
+    return str(int(port)), (cx + dx * along, cy + dy * along), size
 
 
 def decode_arrow(segments):
@@ -157,6 +205,46 @@ def align_rotation_deg(dir_x, dir_y):
     theta = math.degrees(math.atan2(dir_y, dir_x))
     rot = 90.0 * round(theta / 90.0) - theta
     return 0.0 if abs(rot) < 1e-6 else round(rot, 4)
+
+
+# How far apart two port directions may point and still count as one axis
+# (degrees). A designer places parallel markers exactly parallel; this is the
+# slack for two a user aimed by hand along the same run of copper.
+AXIS_TOL_DEG = 0.5
+
+
+def same_axis(a, b, tol_deg=AXIS_TOL_DEG):
+    """True when directions ``a`` and ``b`` lie along one axis -- pointing the
+    same way or straight at each other -- within ``tol_deg``. A zero-length
+    direction has no axis and matches nothing."""
+    (ax, ay), (bx, by) = a, b
+    la, lb = math.hypot(ax, ay), math.hypot(bx, by)
+    if la <= 0 or lb <= 0:
+        return False
+    cross = abs(ax * by - ay * bx) / (la * lb)
+    dot = abs(ax * bx + ay * by) / (la * lb)  # abs: opposite counts as aligned
+    return math.degrees(math.atan2(cross, dot)) <= tol_deg
+
+
+def common_align_rotation_deg(directions):
+    """The whole-board rotation (as align_rotation_deg) that brings *every*
+    one of ``directions`` onto a grid axis, or 0.0 when there is no such turn
+    to make -- the one-feed rule generalized to a board with several ports.
+
+    Ports pointing the same way, or straight at each other, share one axis:
+    one turn lands all of them on the grid at once, so the board is rotated
+    exactly as a single-feed board is. Ports on different axes are simulated
+    as drawn -- a turn chosen for one of them would take the others off-grid,
+    and no turn can be right for all. That includes ports square to each
+    other, whose residuals happen to coincide: a board drawn with ports on two
+    axes is a board whose axes are the drawing's, not one port's.
+
+    No directions is nothing to align: 0.0.
+    """
+    dirs = list(directions)
+    if not dirs or any(not same_axis(dirs[0], d) for d in dirs[1:]):
+        return 0.0
+    return align_rotation_deg(*dirs[0])
 
 
 def rotate_pt(p, deg, pivot=(0.0, 0.0)):

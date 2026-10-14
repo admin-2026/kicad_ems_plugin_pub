@@ -1,48 +1,25 @@
 """The two cell-size knobs as data, and the rules a pair of them must satisfy.
 
-Pure stdlib -- no wx, no pcbnew -- because three places read it: the Advanced
-pane's field table (``options``), the box that draws the pair
-(``cellsize.ui``, through ``cellsize.caption``) and the config writer
-(``sim.config``). A key, a label and what makes two of them contradictory are
-written once, here.
+Pure stdlib -- no wx, no pcbnew -- because three places read it: the form's
+field table (``options``), the Cell size slider under Speed / optimization
+(``gui.sections.cellslider``) and the config writer (``sim.config``). A key,
+a label and what makes two of them contradictory are written once, here.
 
 Both knobs spell "leave it to the solver" as 0, like every other mesh knob, so
 a blank field and a typed 0 mean the same thing -- see ``value``.
 """
 
+from ..numbers import finite
+
 CELL = "cell_mm"
 CELL_MAX = "cell_max_mm"
 
-# The Advanced group these two live in: their own box, because the pair is one
-# control (options names the group, gui.sections.advanced draws it).
-TITLE = "Cell size"
-
 # (config key, field label, what a blank field resolves to) -- the ADV_FIELDS
-# row shape, so the rest of the pane (snapshot, restore, contribute) handles
-# these two like any other numeric field.
-FIELDS = (
-    (CELL, "Start at (mm)", "0 = auto"),
-    (CELL_MAX, "Never coarser than (mm)", "0 = no ceiling"),
-)
-
-# Each field's tooltip: what the number is, not what the key is called (the
-# key rides the placeholder and the box's greyed sub-label). The ceiling's says
-# where its value comes from, because it is the one number on this pane the
-# solver cannot measure for itself: erosion measures how thin the driven copper
-# is and knows nothing about how close the next conductor is, so a clearance
-# that has to survive on the lattice is the user's to state.
-TIPS = {
-    CELL: (
-        "The cell the run starts from. Typing one switches the automatic rule "
-        "off -- the wavelength and driven-copper terms stop applying -- so it "
-        "is the field to use for a deliberately coarser mesh."
-    ),
-    CELL_MAX: (
-        "The smallest gap or clearance that has to survive on the lattice. "
-        "The base cell is never coarser than this, however the automatic rule "
-        "or a re-mesh would have sized it. It only ever refines."
-    ),
-}
+# row shape, so the Advanced pane (snapshot, restore, contribute) handles these
+# two like any other numeric field. The cell is drawn by the Cell size slider,
+# beside its Auto tick; the ceiling is a field of Advanced > Mesh.
+CELL_FIELD = (CELL, "Cell size (mm)", "blank = Auto")
+CELL_MAX_FIELD = (CELL_MAX, "Never coarser than (mm)", "0 = no ceiling")
 
 
 def value(text):
@@ -51,13 +28,10 @@ def value(text):
 
     A half-typed field ("0.", "-") is not an error here: the caption is redrawn
     on every keystroke, and the strict parse that names the field belongs to
-    the run (gui.sections.advanced._adv_value), not to the sentence under it.
+    the run (formparams.adv_value), not to the sentence under it.
     """
-    try:
-        num = float(str(text).strip())
-    except (TypeError, ValueError):
-        return None
-    return num if num > 0 else None
+    num = finite(text)
+    return num if num is not None and num > 0 else None
 
 
 def mm(num):
@@ -82,9 +56,9 @@ def problem(cell_mm, cell_max_mm, floors=()):
       nothing, which this project refuses on sight.
 
     ``floors`` is ``(key, value)`` pairs, so the caller decides which floors it
-    has in hand: the box under the two fields has none, the config writer has
-    both. Only an explicit floor is checked -- the automatic ones derive from
-    the cell and follow the ceiling for free.
+    has in hand: the slider's caption has none, the config writer has both.
+    Only an explicit floor is checked -- the automatic ones derive from the
+    cell and follow the ceiling for free.
     """
     ceiling = value(cell_max_mm)
     if ceiling is None:  # no ceiling: nothing to contradict

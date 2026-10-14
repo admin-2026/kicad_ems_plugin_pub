@@ -261,7 +261,7 @@ def test_it_lays_out_from_every_edge():
 def test_footprint_name_and_single_pad():
     geo = _solve(length=30.6)
     assert footprints.item_name(DESIGN, 2.45, 30.6) == "Meandered_Monopole_2G45_30p6mm"
-    text = footprints.sexpr(DESIGN, geo, _v(30.6), 2.45)
+    text = footprints.sexpr(DESIGN, geo, _v(30.6), 2.45, "F_Cu")
     assert text.count("(") == text.count(")")
     assert text.count("(pad ") == 1
     assert '(pad "1" smd custom (at 0 0) (size 1 1)' in text

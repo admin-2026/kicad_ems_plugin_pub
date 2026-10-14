@@ -90,10 +90,9 @@ All rights reserved except as granted below.
 5. COMMERCIAL LICENCES
 
    Commercial use is available under a separate written agreement. Ask through
-   either of the project's public channels:
+   the project's public source repository:
 
-     Source repository: https://github.com/admin-2026/kicad_ems_plugin_pub
-     Community chat:    https://discord.gg/XDY6EE5WA
+     https://github.com/admin-2026/kicad_ems_plugin_pub
 
 
 6. NO WARRANTY

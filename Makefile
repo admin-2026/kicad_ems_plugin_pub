@@ -29,6 +29,22 @@
 #                     -windows.exe. (No macOS build: there the solver runs in
 #                     a container, which is Linux.)
 #   make test         the test suite (needs pytest)
+#   make e2e          the end-to-end flows: install into a throwaway HOME, then
+#                     drive the installed command line from a board to a
+#                     verdict (needs KiCad and this machine's solver build;
+#                     KEEP=always keeps every sandbox, a failed one is kept)
+#   make sandbox FLOW=<flow> [UNTIL=<state>]   one of those flows, stopped at
+#                     a state and left for you to drive (LIST=1: every flow)
+#   make dogfood MISSION=<name>   a review session, set up: the mission's
+#                     sandbox, everything you do recorded, the window open on
+#                     the virtual screen for a GUI mission (LIST=1: missions)
+#   make dogfood-ui SANDBOX=<dir> CMD='click "Run simulation"'   drive that
+#                     window by name instead of by pixel
+#   make dogfood-report SANDBOX=<dir>   the review, drafted from the record
+#   make test-kicad   the board tests the suite above skips: the ones that
+#                     load a real .kicad_pcb, under KiCad's own Python
+#                     (KICAD_PYTHON, default /usr/bin/python3; it needs
+#                     pytest too -- apt install python3-pytest)
 #   make clean        delete what the targets above generate -- dist/, the
 #                     tool caches, every __pycache__ (clean/dry-run lists them
 #                     and removes nothing). Never the solvers in binaries/:
@@ -51,8 +67,10 @@
 # Pick a Python interpreter that exists on each platform.
 ifeq ($(OS),Windows_NT)
   PYTHON ?= py -3
+  KICAD_PYTHON ?= $(PYTHON)
 else
   PYTHON ?= python3
+  KICAD_PYTHON ?= /usr/bin/python3
 endif
 
 # Fold optional overrides into installer flags only when the user set them.
@@ -64,7 +82,8 @@ ifdef PLUGIN_DIR
   INSTALL_ARGS += --plugin-dir "$(PLUGIN_DIR)"
 endif
 
-.PHONY: install uninstall reinstall where help package test install-cli \
+.PHONY: install uninstall reinstall where help package test test-kicad e2e sandbox \
+        dogfood dogfood-ui dogfood-report install-cli \
         docker-image docker-smoke clean clean/dry-run \
         lint lint/fix lint/changed format format-check format/changed
 
@@ -108,6 +127,33 @@ package:
 # here (see tests/bare_package.py). pytest.ini pins where the tests are.
 test:
 	$(PYTHON) -m pytest
+
+# The board tier, which `make test` skips: those tests need KiCad's pcbnew,
+# and the rest of the suite puts a stand-in under that name, so they run in a
+# process of their own (tests/conftest.py picks them out).
+test-kicad: export EMKIT_TIER = board
+test-kicad:
+	$(KICAD_PYTHON) -m pytest
+
+# The end-to-end tier (tests/e2e, docs in tests/e2e/sandbox.py): files named
+# e2e_*.py, which `make test` does not collect. Subprocesses only, so any
+# Python runs it; the shortcut it installs runs KICAD_PYTHON.
+e2e: export EMKIT_TIER = e2e
+e2e:
+	$(PYTHON) -m pytest -o python_files=e2e_*.py tests/e2e
+
+sandbox:
+	$(PYTHON) tests/e2e/sandbox.py $(FLOW) $(if $(UNTIL),--until $(UNTIL)) $(if $(LIST),--list)
+
+# Dogfood sessions (tests/e2e/dogfood.py): a mission's state, recorded.
+dogfood:
+	$(PYTHON) tests/e2e/dogfood.py $(if $(LIST),list,start $(MISSION))
+
+dogfood-ui:
+	$(PYTHON) tests/e2e/dogfood.py ui $(SANDBOX) "$(CMD)"
+
+dogfood-report:
+	$(PYTHON) tests/e2e/dogfood.py report $(SANDBOX)
 
 # Undo what the targets above wrote: the packages in dist/, the tool caches,
 # and every __pycache__ a test run left in the tree. Not a step anything else
@@ -191,10 +237,10 @@ format/changed:
 	$(PYTHON) tools/lint.py format --changed $(LINT_BASE)
 
 # ---------------------------------------------------------------------------
-# Machine-local rules. Makefile.local is not tracked: it holds targets that
-# only make sense on one machine -- the KiCad majors it actually has, a test
-# box to copy a package to. The leading `-` makes the include silent when
-# there is no such file, which is the normal case in a fresh clone; the
+# Development-checkout rules. Makefile.local is tracked here but never shipped
+# (tools/assemble.py leaves it out): it holds the multi-product targets and the
+# maintainer's syncs. The leading `-` makes the include silent when there is
+# no such file, which is the case in an assembled or public tree; the
 # include comes last so nothing there can take over the default goal (`make`
 # alone stays `help`). Everything the project itself needs is above this line.
 # ---------------------------------------------------------------------------

@@ -51,6 +51,12 @@ def main(argv=None):
     # Read out of argv rather than off the parsed arguments: a usage error is
     # reported before parsing finishes, and it has to honour the flag too.
     as_json = JSON_FLAG in argv
+    if as_json:
+        # Anywhere it is typed: `preflight --json` is a caller asking for JSON
+        # as plainly as `--json preflight`, and refusing it as an unknown
+        # argument -- in JSON, which is admitting the flag was understood --
+        # helped nobody. The parser declares it once, on the program.
+        argv = [JSON_FLAG, *(word for word in argv if word != JSON_FLAG)]
     args = build_parser(as_json).parse_args(argv)
     try:
         payload = args.verb.run(args)

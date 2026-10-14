@@ -95,15 +95,67 @@ class _FakeShape:
         return (self.end.x - self.start.x) / 1e6
 
 
+class _FakeText:
+    """The footprint's reference field -- the one graphic a marker does not
+    have to add, and where its port number is written (feed_marker._write_label
+    is the only thing here that touches it)."""
+
+    def __init__(self):
+        self.text = "FEED"
+        self.visible = False
+        self.layer = None
+        self.size = (None, None)
+        self.thickness = None
+        self.pos = _Pt()
+        self.upright = None
+
+    def SetText(self, text):
+        self.text = text
+
+    def GetText(self):
+        return self.text
+
+    def SetVisible(self, visible):
+        self.visible = visible
+
+    def SetLayer(self, layer):
+        self.layer = layer
+
+    def SetTextWidth(self, width):
+        self.size = (width, self.size[1])
+
+    def SetTextHeight(self, height):
+        self.size = (self.size[0], height)
+
+    def SetTextThickness(self, thickness):
+        self.thickness = thickness
+
+    def SetPosition(self, pt):
+        self.pos = pt
+
+    def SetKeepUpright(self, upright):
+        self.upright = upright
+
+    def center_mm(self):
+        return (self.pos.x / 1e6, self.pos.y / 1e6)
+
+
 class _FakeFootprint:
-    """A placed marker at a fixed position: its graphics, its orientation and
-    a log of everything ever unlinked from it."""
+    """A placed marker at a fixed position: its graphics, its reference field,
+    its orientation and a log of everything ever unlinked from it."""
 
     def __init__(self, x_mm=100.0, y_mm=50.0):
         self._items = []
         self.removed = []
         self._pos = _Pt(x_mm * 1e6, y_mm * 1e6)
         self._orient = 0.0
+        self._ref = _FakeText()
+
+    def Reference(self):
+        return self._ref
+
+    def GetReference(self):
+        return self._ref.GetText()
 
     def GraphicalItems(self):
         return list(self._items)
@@ -230,6 +282,47 @@ def test_a_reshape_reuses_the_dot_and_never_frees_it():
     assert fp.removed == []
     assert after[0].layer == _USER_2  # ... moved with the rest
     assert after[0].radius_mm() > 0
+
+
+# --------------------------------------------------------------------------- #
+# The number that says which port a marker is
+# --------------------------------------------------------------------------- #
+def test_a_marker_is_numbered_in_its_own_reference_field():
+    """The port number is written into the field every footprint already has,
+    so numbering a marker adds no graphic -- nothing to unlink later, and the
+    use-after-free rule the marker's shapes live under never comes into it."""
+    fp = _legacy_marker(feed_marker._local_segments(1.0))
+    _with_fake_pcbnew(lambda: feed_marker.update_marker(fp, None, 1.0, port=3))
+    ref = fp.Reference()
+    assert (ref.GetText(), ref.visible) == ("3", True)
+    assert feed_marker.marker_port(fp) == 3
+    assert fp.removed == []  # nothing was taken off the footprint
+    assert len(_dots(fp)) == 1  # the feed dot, and no dot for the number
+    assert ref.layer == _USER_1  # the marker's own layer, not the silkscreen
+    assert ref.upright is True  # a rotated marker's number still reads
+    # Under the stem, on the arrow's axis and clear of the tail.
+    x, y = ref.center_mm()
+    assert x == 100.0 and y > 50.5
+    assert ref.size[0] == ref.size[1] > 0 and ref.thickness > 0
+
+
+def test_renumbering_rewrites_the_field_and_the_decode_ignores_it():
+    fp = _legacy_marker(feed_marker._local_segments(1.0))
+    _with_fake_pcbnew(lambda: feed_marker.update_marker(fp, None, 1.0, port=2))
+    _with_fake_pcbnew(lambda: feed_marker.update_marker(fp, None, 1.0, port=4))
+    assert feed_marker.marker_port(fp) == 4
+    # Five segments still, so the arrow decodes exactly as it did: what is
+    # written on a marker is drawn only.
+    pts = _with_fake_pcbnew(lambda: feed_marker._segment_points_mm(fp))
+    assert len(pts) == 5
+
+
+def test_an_unnumbered_marker_is_port_zero():
+    fp = _legacy_marker(feed_marker._local_segments(1.0))
+    assert feed_marker.marker_port(fp) == 0  # the reference it was drawn with
+    _with_fake_pcbnew(lambda: feed_marker.update_marker(fp, None, 1.0))
+    assert feed_marker.marker_port(fp) == 0
+    assert fp.Reference().visible is False
 
 
 if __name__ == "__main__":

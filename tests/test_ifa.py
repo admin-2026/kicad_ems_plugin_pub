@@ -445,7 +445,7 @@ def test_footprint_has_a_feed_pad_and_a_ground_pad():
     assert [n for n, _pt in pads] == ["1", "2"]
     assert pads[0][1] == geo.feed
     assert pads[1][1] == (8.0, 12.0)  # the short pin
-    text = footprints.sexpr(DESIGN, geo, _v(20.0, height=4.0, tap=2.0), 2.45)
+    text = footprints.sexpr(DESIGN, geo, _v(20.0, height=4.0, tap=2.0), 2.45, "F_Cu")
     assert text.count("(") == text.count(")")
     assert '(pad "1" smd custom (at 0 0)' in text
     assert '(pad "2" smd rect (at -2 0)' in text  # 2 mm behind the feed

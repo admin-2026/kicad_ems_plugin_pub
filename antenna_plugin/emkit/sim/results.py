@@ -29,8 +29,9 @@ can hand a human the graphical view of the exact thing it just described.
 """
 
 import os
+from pathlib import Path
 
-from . import runinfo, simulate
+from . import diagnostics, jobs, runinfo, simulate
 
 
 def latest(sim_dir, kind=None):
@@ -92,7 +93,19 @@ def grid_only(sim_dir, job_id):
     return grid and not os.path.isfile(for_job(sim_dir, job_id))
 
 
-def stamps(sim_dir):
+def cell_scans(sim_dir):
+    """Every cell-size scan of this board, newest first: the window's, which
+    the solver wrote into the board's own folder, and one per ``run start
+    --cell-scan`` in its job folder. Newest by the file's own clock, so the
+    window and a shell read the same latest scan whichever one made it."""
+    found = [Path(sim_dir) / simulate.CELLSCAN_DUMP]
+    found += simulate.results_dir(sim_dir).glob(f"*/{simulate.CELLSCAN_DUMP}")
+    return sorted(
+        (str(p) for p in found if p.is_file()), key=os.path.getmtime, reverse=True
+    )
+
+
+def stamps(sim_dir, kinds=None):
     """Every run of this board with numbers to read, newest first -- exactly
     the ids ``--job`` can be given and get an answer to.
 
@@ -100,12 +113,22 @@ def stamps(sim_dir):
     the window is in the list too. A folder holding no report is *not*: a run
     that meshed and stopped, or died before its first report, has a name but
     nothing to show, and naming it here would be an invitation to a second
-    refusal."""
-    found = simulate.results_dir(sim_dir).glob(f"*/{simulate.DUMPS[simulate.REPORT]}")
-    return sorted((p.parent.name for p in found), reverse=True)
+    refusal.
+
+    ``kinds`` widens that to runs that left any of them (``simulate.DUMPS`` is
+    every kind): what the window's Results box lists, where a grid-only run is
+    a run somebody kept and can be looked at -- it just has one page rather
+    than two, which the box says when that button is pressed."""
+    kinds = (simulate.REPORT,) if kinds is None else tuple(kinds)
+    found = {
+        path.parent.name
+        for kind in kinds
+        for path in simulate.results_dir(sim_dir).glob(f"*/{simulate.DUMPS[kind]}")
+    }
+    return sorted(found, reverse=True)
 
 
-def read(sim_dir, dump_path, verdicts=None):
+def read(sim_dir, dump_path, verdicts=None, draw=False):
     """Everything worth saying about the run whose dump is at ``dump_path``.
 
     ``verdicts`` is the product's judgement of it, or None -- an argument
@@ -113,6 +136,9 @@ def read(sim_dir, dump_path, verdicts=None):
     only the flow that knows what the board is for can supply the terms of.
     Without one the numbers still come back, unjudged, which is honest and
     better than scoring against a target this side picked.
+
+    ``draw`` installs the viewer beside the board when it is not there yet,
+    so a run started from a shell still has a page to hand a human.
     """
     if not os.path.isfile(dump_path):
         raise RuntimeError(f"no results at {dump_path}")
@@ -130,11 +156,42 @@ def read(sim_dir, dump_path, verdicts=None):
         # not read like a converged 20 ns one.
         "run": _run(info),
         "verdicts": verdicts,
-        "viewer_url": _viewer_url(sim_dir, dump_path),
+        "viewer_url": _viewer_url(sim_dir, dump_path, draw),
+        # The wave animations recorded with it (the form's `wave`), each with
+        # the page that plays it -- empty for a run that recorded none.
+        "waves": [
+            {
+                "label": simulate.wave_label(wave),
+                "dump": str(wave),
+                "viewer_url": _viewer_url(sim_dir, wave, draw, simulate.WAVE),
+            }
+            for wave in simulate.wave_dumps(Path(dump_path).parent)
+        ],
+        # The S-parameters as Touchstone, when the run wrote them (output_snp).
+        "touchstone": [
+            str(path) for path in simulate.touchstone_files(Path(dump_path).parent)
+        ],
         # Where the numbers themselves are, for a reader that is not a page --
         # None unless the run was asked to write them readably (output_json).
         "data": data_json(dump_path),
+        # What the run's own log says undermines these numbers, though it
+        # stopped nothing (``diagnostics.CAVEATS``) -- a verdict table read
+        # without it would pass a filter whose gaps were never simulated.
+        "caveats": _caveats(dump_path),
     }
+
+
+def _caveats(dump_path):
+    """The caveats in the log beside ``dump_path``, ``[]`` when it kept none
+    (a run from the window logs to its own panel)."""
+    log = Path(dump_path).parent / jobs.LOG
+    if not log.is_file():
+        return []
+    lines = log.read_text(encoding="utf-8", errors="replace").splitlines()
+    return [
+        {"id": id_, "text": text, "line": line}
+        for id_, text, line in diagnostics.caveats(lines)
+    ]
 
 
 def _run(info):
@@ -146,6 +203,7 @@ def _run(info):
         "time_ns": info.time_ns,
         "planned_time_ns": info.planned_time_ns,
         "ring_down_db": info.ring_down_db,
+        "steady_db": info.steady_db,
         "stop": info.stop,
         "partial": info.partial,
         "sample": info.sample,
@@ -156,10 +214,19 @@ def _run(info):
     }
 
 
-def _viewer_url(sim_dir, dump_path):
-    """The page that draws this dump. Best effort: installing the viewer
-    copies a folder, and a result that cannot be linked is still a result."""
+def _viewer_url(sim_dir, dump_path, draw=False, kind=simulate.REPORT):
+    """The page that draws this dump, when this board has the viewer installed
+    -- the window installs it on its way to opening a result, a run started
+    from the command line writes no pages at all (it is read back as JSON),
+    and ``draw`` is a caller asking for them anyway (`results show --draw`).
+
+    Best effort either way: copying a folder can fail, and a result that cannot
+    be linked is still a result.
+    """
+    page = simulate.viewer_dir(sim_dir) / simulate.PAGES[kind]
+    if not draw and not page.is_file():
+        return None
     try:
-        return simulate.viewer_url(sim_dir, simulate.REPORT, dump_path)
+        return simulate.viewer_url(sim_dir, kind, dump_path)
     except OSError:
         return None

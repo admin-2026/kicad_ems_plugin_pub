@@ -1,11 +1,11 @@
 """Where to find the project: the outward links the About page offers.
 
-The source repository and the community chat, as one list a UI renders — the
+The website and the source repository, as one list a UI renders — the
 same shape as the version facts next door (emkit.versions): this
 module decides *what* is worth linking to, and the section that shows it
 (gui.sections.links) decides nothing.
 
-Both addresses are published and real. A link added here before its destination
+Every address is published and real. A link added here before its destination
 exists is written under ``example.com`` instead — the domain IANA reserves for
 exactly this, and the one address that can never turn out to belong to somebody
 else while the real one is pending; ``is_placeholder`` is what then lets the
@@ -37,9 +37,6 @@ GITHUB_URL = product.GITHUB_URL
 # (gui.sections.feedback), beside the sentence that asks for one.
 ISSUES_URL = f"{GITHUB_URL}/issues"
 
-# The community chat: the Discord server's invite.
-DISCORD_URL = "https://discord.gg/XDY6EE5WA"
-
 # The product website.
 WEBSITE_URL = "https://www.automaticphysics.com/"
 
@@ -53,7 +50,6 @@ def entries():
     return [
         Link("Website", "automaticphysics.com", WEBSITE_URL),
         Link("Source code", "GitHub", GITHUB_URL),
-        Link("Community chat", "Discord", DISCORD_URL),
     ]
 
 

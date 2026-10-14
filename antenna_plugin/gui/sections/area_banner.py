@@ -6,7 +6,7 @@ stacked over the area, and the reference plane a patch needs under it) against
 the live board and lists them as
 **warnings** in the shared banner strip (banner.BannerSection). Unlike the
 simulate view's PreflightBanner these never gate anything: the checks flag
-reasons to look, not blockers (see dev_docs/area-checks.md). Any blocker in
+reasons to look, not blockers (see docs/area-checks.md). Any blocker in
 this strip is therefore not one of them -- it is what would stop this page's
 scan, which the base puts above them on every page that starts runs
 (``starts_runs``: the board's pre-flight and this machine's container).
@@ -43,20 +43,16 @@ the page's viewer hub -- for the wizard that is the simulate view's, borrowed
 like its result windows (pages.wizard.DesignWizardPage.viewers).
 """
 
-from ...emkit.gui.sections.banner import BannerSection
+from ...emkit.gui.sections.banner import DesignBanner
 from ...markers import area_checks
 
 
-class AreaBanner(BannerSection):
+class AreaBanner(DesignBanner):
+    # The blockers, the dropped port-marker row and gating nothing are every
+    # designer's (the core's DesignBanner, shared with the other product's,
+    # which has no checks of its own to add). What is the wizard's is the rows
+    # below: this board's area-marker warnings.
     _check_name = "area"
-    # A designer starts as many solves as its sweep has candidates, and every
-    # blocker a run has, a scan has: an unsaved board, a stackup with no
-    # thicknesses, a container that is not there. So this banner carries them
-    # too (BannerSection._run_blockers). They gate nothing here -- the scan
-    # refuses on its own before it plots a gerber, in the same words
-    # (ScanSection._prepare) -- so what these rows add is being told before the
-    # button is pressed rather than after.
-    starts_runs = True
 
     def _collect(self):
         import pcbnew

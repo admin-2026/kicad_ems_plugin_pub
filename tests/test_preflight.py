@@ -135,6 +135,24 @@ def test_every_catalogued_id_ships_a_help_page():
         assert "<h1>" in text and 'class="lead"' in text, f"{pid}: empty guide"
 
 
+def test_the_port_guide_was_given_this_flows_half():
+    """The shared page says what a marker is; how many this run wants, which
+    box places them and what the command line for it reads are the flow's own
+    half, spliced in by ``tools/assemble.py`` (stage_help) from
+    ``help/ports.part.html`` beside the plugin's code.
+
+    No flow named here -- the shortcut is read from the code, as the
+    command-line guide's test reads it -- so this holds for a flow driving one
+    port and a flow driving four. A leftover token is the splice not having
+    run, and it would ship the one guide a stuck reader opens with its "how to
+    fix it" half missing."""
+    shim = load("emkit.agent.shim")
+    text = assert_guide_loads(simulate.Problem("ports", "block", "msg"))
+    assert "{{" not in text, "an unsubstituted token reached the install"
+    assert "How to fix it" in text, "the product half never got spliced in"
+    assert f"{shim.STEM} port " in text, "the guide names another shortcut"
+
+
 # --------------------------------------------------------------------------- #
 # the container, which is not a board problem but is a run-stopper
 # --------------------------------------------------------------------------- #
@@ -204,16 +222,80 @@ def test_a_clean_answer_says_where_the_solver_answers_the_rest():
     around the port, all of them the solver's and none of them visible here --
     has to name the verb that reads them back out of the run's log."""
     check = load("emkit.agent.verbs.check")
-    clean = {
+    rendered = "\n".join(check.lines(_clean()))
+    assert "No problems with the board itself" in rendered
+    assert "run log --severity warning" in rendered
+
+
+def _clean(settings_path=""):
+    check = load("emkit.agent.verbs.check")
+    return {
+        "settings": settings_path,
         "ok": True,
         "problems": [],
         "covers": list(check.COVERS),
         "defers_to_solver": list(check.DEFERS),
         "solver_says": check.SOLVER_SAYS,
     }
-    rendered = "\n".join(check.lines(clean))
-    assert "No problems with the board itself" in rendered
-    assert "run log --severity warning" in rendered
+
+
+# --------------------------------------------------------------------------- #
+# which form was checked
+# --------------------------------------------------------------------------- #
+class _Args:
+    def __init__(self, settings=None):
+        self.settings = settings
+
+
+def test_the_form_a_preflight_checked_is_named_in_its_answer():
+    """Some blockers are about what the *run* asks for (a run including the
+    solder mask needs a material on it), so a clean answer means different
+    things with and without a form -- and the reader cannot tell which they
+    got unless the file is on the answer."""
+    check = load("emkit.agent.verbs.check")
+    assert "my.yaml" in "\n".join(check.lines(_clean("my.yaml")))
+    none = "\n".join(check.lines(_clean()))
+    assert "settings init" in none  # ...and how to get one
+
+
+def test_a_board_with_no_form_is_still_checked_for_what_a_board_decides():
+    """No settings file is the ordinary state of a board nobody has opened the
+    window on. `run start` refuses that; pre-flight answers the board-only half
+    of the question, which is exactly what such a board wants asked."""
+    import tempfile
+
+    check = load("emkit.agent.verbs.check")
+    assert check._form(_Args(), tempfile.mkdtemp(prefix="preflight_")) == ("", {}, None)
+
+
+def test_a_settings_file_the_caller_named_and_could_not_be_read_is_their_typo():
+    """A named file that is not there is refused by name rather than quietly
+    swapped for the board's own -- which would answer a question nobody
+    asked."""
+    check = load("emkit.agent.verbs.check")
+    try:
+        check._form(_Args(settings="/nowhere/mine.yaml"), "/nowhere")
+    except RuntimeError as exc:
+        assert "mine.yaml" in str(exc)
+    else:
+        raise AssertionError("an unreadable named settings file must refuse")
+
+
+def test_a_form_that_is_not_a_run_is_a_blocker_and_not_an_exception():
+    """A half-filled form is exactly the thing pre-flight is asked about, so the
+    message `run start` would fail with is a row here -- raising it would throw
+    away everything the board itself had to say on the way out."""
+    import tempfile
+
+    check = load("emkit.agent.verbs.check")
+    settings = load("emkit.settings")
+    mine = pathlib.Path(tempfile.mkdtemp(prefix="preflight_")) / "mine.yaml"
+    # The mistake a reader of pcb.yaml makes first: a *config* key typed into a
+    # form, which the translation refuses by name (formparams).
+    settings.write(mine, {"cell_mm": "0.5"})
+    path, params, refusal = check._form(_Args(settings=str(mine)), "/nowhere")
+    assert path == str(mine) and params == {}
+    assert refusal  # the flow's own words, whichever field it was
 
 
 if __name__ == "__main__":

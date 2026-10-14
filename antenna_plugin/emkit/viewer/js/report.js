@@ -3,11 +3,64 @@
 // polarization ellipse or a copper stack can never inherit the previous one's.
 const OPTIONAL = ['icbar', 'icbarmax', 'icbarmin', 'icbartitle',
                   'jcbar', 'jcbarmax', 'jcbarmin', 'jcbartitle',
-                  'polsec', 'isec', 'layersec', 'patColorRow', 'verdicts'];
+                  'polsec', 'isec', 'layersec', 'patColorRow', 'verdicts',
+                  'viewswitch', 'arraysec', 'beamsec', 'scansec', 'asphsec',
+                  'mimosec', 'beammatch'];
 // The directivity scale. Unlike the panels above it belongs to every report,
 // so it is not optional -- but it reads in dBi off one particular pattern, and
 // a run with no pattern must not be left wearing the last one's numbers.
 const PATTERN_BAR = ['colorbar', 'cbmax', 'cbmin', 'cbtitle'];
+
+// The co-pol reference axis (a unit vector in the board frame) in words: its
+// bearing in the xy plane, folded to (-90, 90] because a linear axis is a line
+// and not a direction, plus how far it tips out of that plane.
+function vizPolAxis(a) {
+  if (!a) return '?';
+  const deg = 180 / Math.PI;
+  const elev = Math.abs(Math.asin(Math.max(-1, Math.min(1, a[2]))) * deg);
+  if (elev > 85) return 'along z';
+  const bearing = ((Math.atan2(a[1], a[0]) * deg + 90) % 180 + 180) % 180 - 90;
+  return `${bearing.toFixed(0)}° from +x` +
+         (elev > 5 ? `, ${elev.toFixed(0)}° out of plane` : '');
+}
+
+// The reports a multi-port dump carries (docs/proposal-antenna-arrays.md):
+// each port's embedded pattern, then each beam, in the dump's order. Each is
+// the single-port shape, so drawing one is drawing the page from it.
+function vizArrayViews(R) {
+  const v = [];
+  for (const p of R.ports || [])
+    v.push({label: `Port ${p.port}`, data: p.data, port: p.port});
+  for (const b of (R.beams && R.beams.list) || [])
+    v.push({label: `Beam: ${b.name}`, data: b.data, beam: b});
+  return v;
+}
+
+// Which of them the page draws: an index into vizArrayViews, kept across
+// renders of one dump and reset when another is loaded.
+let VIEW = 0, VIEW_OF = null;
+
+// The sections of one report: what an entry's view takes from the entry
+// alone. A section the entry lacks is absent from its view, never the top
+// level's -- a beam has no impedance, and port 1's is not its.
+const REPORT_KEYS = ['pattern', 'metrics', 'impedance', 'current'];
+
+// The dump as the page draws it: the selected entry's report in place of
+// the top-level one, with the board, the run status and the array-wide series
+// the entry does not carry kept from the top. An entry carries its |Js| alone
+// (geometry.boardCur, one magnitude per cell and layer), drawn on the top
+// level's board cells.
+function vizSelectedView(R) {
+  const views = vizArrayViews(R);
+  if (!views.length || VIEW === 0) return R;
+  const e = views[Math.min(VIEW, views.length - 1)].data;
+  const board = vizBoardCurrents(R.geometry ? R.geometry.board : null,
+                                 e.geometry && e.geometry.boardCur);
+  const geometry = Object.assign({}, e.geometry || {}, {board});
+  const v = Object.assign({}, R);
+  for (const k of REPORT_KEYS) delete v[k];
+  return Object.assign(v, e, {geometry, run: R.run});
+}
 
 // The scene, built on the first render and kept: a page browsing a set of runs
 // redraws into `content` alone, so the viewpoint the reader set carries from
@@ -30,7 +83,9 @@ for (const id of PATTERN_BAR) document.getElementById(id).style.display = '';
 document.getElementById('layerToggles').innerHTML = '';
 document.getElementById('runline').innerHTML = '';
 
-const S = window.FDTD.s;
+const ROOT = window.FDTD.s;
+if (ROOT !== VIEW_OF) { VIEW = 0; VIEW_OF = ROOT; }
+const S = vizSelectedView(ROOT);
 // Without a pattern there is no report to draw -- a run of a set that failed,
 // or one stopped before its first far-field transform.
 if (!S.pattern) {
@@ -211,15 +266,10 @@ function setPatternColor(mode) {
         'Polarization sense (gray = linear)';
   } else {
     geo.setAttribute('color', colDirAttr);
-    const stops = [];
-    for (let k = 0; k <= 10; k++) {
-      const t = 1 - k / 10;
-      stops.push(`hsl(${252 * (1 - t)},100%,50%) ${k * 10}%`);
-    }
-    cb.style.background = `linear-gradient(${stops.join(',')})`;
-    document.getElementById('cbmax').textContent = dMax.toFixed(1) + ' dBi';
+    cb.style.background = vizRampCss(t => `hsl(${252 * t},100%,50%)`);
+    document.getElementById('cbmax').textContent = dMax == null ? 'n/a' : dMax.toFixed(1) + ' dBi';
     document.getElementById('cbmin').textContent =
-        (dMax - DB_RANGE).toFixed(1) + ' dBi';
+        dMax == null ? 'n/a' : (dMax - DB_RANGE).toFixed(1) + ' dBi';
     document.getElementById('cbtitle').textContent = 'Directivity';
   }
 }
@@ -235,16 +285,13 @@ if (colPolAttr) {
 // sweep, so they share one cursor (opts.link): hovering any of them reads
 // all three out at that frequency at once.
 const imp = DATA.impedance;
+// A report without an impedance sweep (an array beam's) has none of these.
+document.getElementById('portmatch').style.display = imp.f.length ? '' : 'none';
 if (imp.f.length) {
-  const zMag = imp.R.map((r, i) => Math.hypot(r, imp.X[i]));
-  // Series wear the theme's categorical slots in their fixed order (VIZ_SERIES,
-  // ReportCommon): three-series panel takes slots 1-3, a lone series takes
-  // slot 1 -- its identity comes from the panel's own heading, not its hue.
-  vizPlot('zplot', imp.f,
-          [{ys: imp.R, color: VIZ_SERIES[0], label: 'R [Ω]'},
-           {ys: imp.X, color: VIZ_SERIES[1], label: 'X [Ω]'},
-           {ys: zMag, color: VIZ_SERIES[2], label: '|Z| [Ω]'}],
-          {xlabel: 'f [GHz]', link: 'f'});
+  // Z(f) and the same sweep as a locus (vizPortMatch, js/smith.js): the
+  // Smith read-outs are the plotted numbers rather than a second derivation.
+  vizPortMatch(imp, {zplot: 'zplot', smith: 'smith', readout: 'smithout'},
+               {zref: DATA.zref, markF: DATA.pattern.freqGHz});
   // What the reflection was measured against, spelled for a label. The two
   // non-numeric cases are the same two vizSmith refuses to draw for, and the
   // curve is still plotted in both -- the solver computed it (against an
@@ -261,11 +308,6 @@ if (imp.f.length) {
     vizPlot('vswr', imp.f,
             [{ys: imp.VSWR, color: VIZ_SERIES[0], label: 'VSWR'}],
             {xlabel: 'f [GHz]', link: 'f'});
-  // The same sweep as a locus (vizSmith, js/smith.js), in the same cursor
-  // group: it reads the impedance series as it stands, so its |S11| and VSWR
-  // read-outs are the plotted numbers rather than a second derivation.
-  vizSmith('smith', imp, {zref: DATA.zref, markF: DATA.pattern.freqGHz,
-                          link: 'f', readout: 'smithout'});
 }
 
 // Antenna metrics
@@ -280,29 +322,36 @@ if (imp.f.length) {
   // Every figure is a row: name on the left, value ranged right in the mono
   // face, so the column reads as a table of one measurement per line rather
   // than a paragraph of bolded labels.
-  const row = (k, v) => `<div class="kv"><span>${k}</span><b>${v}</b></div>`;
-  let html = row('Gain', `${m.gain.toFixed(2)} dBi`) +
-             row('F/B ratio', `${m.fbRatio.toFixed(1)} dB`);
+  let html = vizKv('Gain', `${m.gain.toFixed(2)} dBi`) +
+             vizKv('Beam peak', `&theta;=${m.maxAngle.toFixed(2)}&deg;, ` +
+                                `&phi;=${(m.maxPhi || 0).toFixed(2)}&deg;`) +
+             vizKv('F/B ratio', `${m.fbRatio.toFixed(1)} dB`);
+  // The main lobe on the cut through the peak (the one cut carrying it).
+  const lobe = (m.cuts || []).find(c => 'hpbw' in c);
+  if (lobe) {
+    html += vizKv('Beamwidth (-3 dB)', lobe.hpbw === null ? 'none'
+                  : `${lobe.hpbw.toFixed(1)}&deg; in &phi;=${lobe.phi.toFixed(1)}&deg;`) +
+            vizKv('Sidelobe level', lobe.sll === null ? 'none'
+                  : `${lobe.sll.toFixed(1)} dB`);
+  }
   if (m.pol) {
     const p = m.pol;
-    const sense = p.arDb > 20
-        ? `Linear (${p.coIsTheta ? '&theta;' : '&phi;'}, tilt ${p.tiltDeg.toFixed(0)}&deg;)`
+    const sense = p.arDb > 20 ? 'Linear'
         : p.arDb < 3
         ? (p.circDb > 0 ? 'RHCP' : 'LHCP')
-        : `${p.circDb > 0 ? 'Right' : 'Left'}-hand elliptical, ` +
-          `tilt ${p.tiltDeg.toFixed(0)}&deg;`;
-    html += row('Polarization', `${sense} at ` +
-                `(&theta;=${p.theta.toFixed(0)}&deg;, &phi;=${p.phi.toFixed(0)}&deg;)`) +
-            row('Axial ratio',
-                `${p.arDb >= 60 ? '&ge;60' : p.arDb.toFixed(1)} dB`) +
-            row(`Cross-pol (${p.coIsTheta ? '&phi;' : '&theta;'})`,
-                `${p.xpolDb >= 60 ? '&ge;60' : p.xpolDb.toFixed(1)} dB ` +
-                'below co-pol');
+        : `${p.circDb > 0 ? 'Right' : 'Left'}-hand elliptical`;
+    html += vizKv('Polarization', `${sense}, axis ${vizPolAxis(p.axis)} at ` +
+                  `(&theta;=${p.theta.toFixed(0)}&deg;, &phi;=${p.phi.toFixed(0)}&deg;)`) +
+            vizKv('Axial ratio',
+                  `${p.arDb >= 60 ? '&ge;60' : p.arDb.toFixed(1)} dB`) +
+            vizKv('Cross-pol',
+                  `${p.xpolDb >= 60 ? '&ge;60' : p.xpolDb.toFixed(1)} dB ` +
+                  'below co-pol at the peak');
   }
   if (m.bwSpan) {
-    html += row('Bandwidth (-10 dB)',
-                `${(m.bwF2 - m.bwF1).toFixed(0)} MHz ` +
-                `(${m.bwSpan.toFixed(1)}% @ ${m.bwFc.toFixed(0)} MHz)`);
+    html += vizKv('Bandwidth (-10 dB)',
+                  `${(m.bwF2 - m.bwF1).toFixed(0)} MHz ` +
+                  `(${m.bwSpan.toFixed(1)}% @ ${m.bwFc.toFixed(0)} MHz)`);
   }
   // Figures of merit contributed by other modules (HtmlReport::addMetric).
   // An entry naming a section joins that section's block, under one heading
@@ -311,7 +360,7 @@ if (imp.f.length) {
   // any of them mean -- no section is named or seeded here.
   const sections = new Map();
   for (const x of m.extra || []) {
-    if (!x.section) { html += row(x.label, x.text); continue; }
+    if (!x.section) { html += vizKv(x.label, x.text); continue; }
     if (!sections.has(x.section)) sections.set(x.section, []);
     sections.get(x.section).push(x);
   }
@@ -325,7 +374,7 @@ if (imp.f.length) {
   for (const [name, rows] of sections) {
     if (claimed.has(name) || !rows.length) continue;
     html += `<div class="kv-sec">${name}</div>`;
-    for (const r of rows) html += row(r.label, r.text);
+    for (const r of rows) html += vizKv(r.label, r.text);
   }
   const metricsEl = document.getElementById('metrics');
   metricsEl.innerHTML = html;
@@ -336,20 +385,24 @@ if (imp.f.length) {
               rows: sections.get(p.section) || []});
 }
 
-// Principal-plane polar plots: E-plane (phi=0) and H-plane (theta=90)
-if (DATA.metrics.ePlane && DATA.metrics.ePlane.length > 0) {
+// Pattern cuts, side by side, one polar plot each, in the dump's order. A
+// cut names its own sampling (from + i * step degrees): signed theta on a
+// vertical cut, drawn with the zenith up and a negative theta (the far half
+// of the plane) on the left; phi on the horizon cut, drawn from +x
+// counterclockwise.
+const cuts = (DATA.metrics.cuts || []).filter(c => c.dbi && c.dbi.length);
+if (cuts.length) {
   const cv = document.getElementById('planes');
   const dpr = devicePixelRatio, W = cv.clientWidth * dpr, H = cv.clientHeight * dpr;
   cv.width = W; cv.height = H;
   const ctx = cv.getContext('2d');
 
-  // Side-by-side polar plots: E-plane on left, H-plane on right.
   // `cross` (optional) is the cross-pol cut, dashed, on the same scale.
-  const cw = W / 2, ch = H;
-  const drawPolar = (xOff, angles, vals, title, cross) => {
+  const cw = W / cuts.length, ch = H;
+  const drawPolar = (xOff, angles, vals, title, cross, vertical) => {
     const cx = xOff + cw / 2, cy = ch / 2;
     const maxVal = Math.max(...vals);
-    const scale = Math.min(cw, ch) / 2 * 0.4;
+    const scale = Math.min(cw, ch - 40 * dpr) / 2 * 0.85;
 
     // Polar grid: concentric circles and radial lines
     ctx.strokeStyle = VIZ_GRID; ctx.lineWidth = dpr;
@@ -375,7 +428,8 @@ if (DATA.metrics.ePlane && DATA.metrics.ePlane.length > 0) {
         const a = angles[i] * Math.PI / 180;
         const r = scale * (ys[i] - (maxVal - 30)) / 30;
         if (r < 0) { pen = false; continue; }
-        const x = cx + r * Math.cos(a), y = cy - r * Math.sin(a);
+        const x = cx + r * (vertical ? Math.sin(a) : Math.cos(a));
+        const y = cy - r * (vertical ? Math.cos(a) : Math.sin(a));
         if (pen) ctx.lineTo(x, y); else ctx.moveTo(x, y);
         pen = true;
       }
@@ -397,29 +451,27 @@ if (DATA.metrics.ePlane && DATA.metrics.ePlane.length > 0) {
   };
 
   const pol = DATA.metrics.pol;
-  if (DATA.metrics.ePlane) {
-    const angles = Array.from({length: DATA.metrics.ePlane.length},
-                               (_, i) => i * 180 / (DATA.metrics.ePlane.length - 1));
-    drawPolar(0, angles, DATA.metrics.ePlane, 'E-plane (φ=0°)',
-              pol && pol.ePlaneX);
-  }
-  if (DATA.metrics.hPlane) {
-    const angles = Array.from({length: DATA.metrics.hPlane.length},
-                               (_, i) => i * 360 / DATA.metrics.hPlane.length);
-    drawPolar(cw, angles, DATA.metrics.hPlane, 'H-plane (θ=90°)',
-              pol && pol.hPlaneX);
-  }
+  cuts.forEach((c, n) => {
+    const vertical = c.kind === 'vertical';
+    const angles = c.dbi.map((_, i) => c.from + i * c.step);
+    const title = vertical ? `${c.name} (φ=${c.phi.toFixed(1)}°)`
+                           : `${c.name} (θ=90°)`;
+    drawPolar(n * cw, angles, c.dbi, title, c.x, vertical);
+  });
   if (pol) {
     ctx.fillStyle = VIZ_INK3; ctx.font = `${10 * dpr}px ${VIZ_MONO}`;
     ctx.textAlign = 'center';
-    ctx.fillText('solid: total · dashed: cross-pol '
-                 + (pol.coIsTheta ? '(φ)' : '(θ)'), W / 2, H - 6 * dpr);
+    ctx.fillText('solid: total · dashed: cross-pol, against the co-pol axis '
+                 + vizPolAxis(pol.axis), W / 2, H - 6 * dpr);
   }
 }
 
-// Polarization ellipse at the beam peak: axes are theta-hat (right) and
-// phi-hat (up), major axis normalized; shape = axial ratio, orientation
-// = tilt, arrow = rotation sense.
+// Polarization ellipse at the beam peak: axes are the co-pol reference
+// (right) and the cross-pol direction (up), major axis normalized; shape =
+// axial ratio, arrow = rotation sense. The ellipse sits along the co axis
+// by construction -- that axis IS the peak's major axis (see
+// PolarizationReport) -- so what the drawing shows is how far off linear
+// the peak field is.
 if (DATA.metrics.pol) {
   document.getElementById('polsec').style.display = '';
   const p = DATA.metrics.pol;
@@ -439,8 +491,8 @@ if (DATA.metrics.pol) {
   ctx.stroke();
   ctx.fillStyle = VIZ_INK3; ctx.font = `${11 * dpr}px ${VIZ_MONO}`;
   ctx.textAlign = 'left';
-  ctx.fillText('θ', cx + scale * 1.15 - 8 * dpr, cy + 14 * dpr);
-  ctx.fillText('φ', cx + 6 * dpr, cy - scale * 1.15 + 10 * dpr);
+  ctx.fillText('co', cx + scale * 1.15 - 14 * dpr, cy + 14 * dpr);
+  ctx.fillText('cross', cx + 6 * dpr, cy - scale * 1.15 + 10 * dpr);
 
   // Ellipse: semi-major 1, semi-minor 1/AR, rotated by the tilt.
   // ell(psi) traces counterclockwise (theta-hat toward phi-hat), the
@@ -483,7 +535,7 @@ if (DATA.metrics.pol) {
               : (p.circDb > 0 ? 'right-hand' : 'left-hand') +
                 (p.arDb < 3 ? ' circular' : ' elliptical');
   ctx.fillText(`${sense} · AR ${p.arDb >= 60 ? '≥60' : p.arDb.toFixed(1)} dB · ` +
-               `tilt ${p.tiltDeg.toFixed(0)}° · ` +
+               `axis ${vizPolAxis(p.axis)} · ` +
                `at (θ=${p.theta.toFixed(0)}°, φ=${p.phi.toFixed(0)}°)`,
                W / 2, H - 6 * dpr);
 }
@@ -503,17 +555,27 @@ if (DATA.wireCurrent) {
 const cards = [vizCard(DATA.pattern.freqGHz.toFixed(2), 'GHz',
                        'Pattern frequency'),
                vizCard(dMax.toFixed(2), 'dBi', 'Peak directivity')];
-if (imp.f.length) {
-  let bi = 0;
-  imp.S11.forEach((v, i) => { if (v < imp.S11[bi]) bi = i; });
-  cards.push(vizCard(imp.S11[bi].toFixed(1), 'dB', 'Best match'),
-             vizCard(imp.f[bi].toFixed(2), 'GHz', 'Best match at frequency'));
+// The dip the antenna was designed for -- the one nearest the pattern
+// frequency, picked by the solver (metrics::designDip), not the deepest point
+// of a sweep that reaches higher-order modes -- and said to be no more than a
+// dip when it never reaches -10 dB: reading these two tiles as "it resonates
+// here" is the mistake that label exists to prevent.
+const dip = DATA.metrics && DATA.metrics.dip;
+if (dip) {
+  cards.push(vizCard(dip.db.toFixed(1), 'dB',
+                     dip.matched ? 'Match' : 'Nearest dip — never matched'),
+             vizCard(dip.fGHz.toFixed(3), 'GHz',
+                     dip.matched ? 'Match at frequency'
+                                 : 'Nearest dip at frequency'));
 }
 document.getElementById('summary').innerHTML = cards.join('');
 // How much simulated time these results cover, and how far the ports had
 // rung down when they were read (vizRunLine, shared with the filter report).
 if (DATA.run)
   document.getElementById('runline').innerHTML = vizRunLine(DATA.run);
+
+// ---------- several ports: the view list and what only an array has ----------
+vizArrayPanels(ROOT);
 
 // ---------- how it measured up ----------
 // The verdicts come with the run, already scored (js/verdicts.js says why they
@@ -522,17 +584,7 @@ if (DATA.run)
 // switcher is already showing the selected run's verdicts beside its row, and
 // the same table twice on one page would only make the reader check whether
 // they agree.
-const meta = window.FDTD.meta;
-if (!window.FDTD.scan && meta && meta.props && meta.props.length) {
-  document.getElementById('verdicts').style.display = '';
-  // The target itself is the run's own text (an application's name and the
-  // spec it implies), so it goes in escaped rather than as markup; the glyph
-  // beside it is the worst of the verdicts below.
-  document.getElementById('verdictline').innerHTML =
-      FDTDVerdicts.overall(meta) + ' ' + vizEsc(meta.target || '');
-  document.getElementById('verdicttable').innerHTML =
-      FDTDVerdicts.table(meta.props);
-}
+if (!window.FDTD.scan) FDTDVerdicts.show(window.FDTD.meta);
 
 // ---------- group labels ----------
 // Each .grp label heads the run of panels between it and the next label, so
@@ -559,6 +611,93 @@ patScaleEl.oninput = function() {
   document.getElementById('patScaleVal').textContent = v.toFixed(2) + '\xd7';
 };
 patternMesh.scale.setScalar(parseFloat(patScaleEl.value));
+}
+
+// A beam's match over the sweep (beams.list[i].sweep): its TARC and each
+// driven port's active |Γ|, in dB, on the shared frequency cursor.
+function vizBeamMatch(sw) {
+  if (!sw || !sw.f.length) return;
+  document.getElementById('beammatch').style.display = '';
+  vizPlot('beamplot', sw.f,
+          [{ys: sw.tarc, color: VIZ_SERIES[0], label: 'TARC [dB]'}].concat(
+              sw.active.map((a, i) => ({
+                ys: a.db, color: VIZ_SERIES[(i + 1) % VIZ_SERIES.length],
+                dash: true, label: `Port ${a.port} active |Γ| [dB]`}))),
+          {xlabel: 'f [GHz]', link: 'f'});
+}
+
+// The rail sections a multi-port dump adds: the list that picks the report
+// drawn (VIEW), the selected beam's active reflections, the scan table, the S
+// matrix between the ports and the MIMO table. Nothing on a one-port dump.
+function vizArrayPanels(R) {
+  const views = vizArrayViews(R);
+  if (!views.length) return;
+  const show = id => { document.getElementById(id).style.display = ''; };
+  const db = x => x == null ? '—' : `${x.toFixed(1)} dB`;
+
+  // The list: one row per report, the gain it reaches beside it.
+  show('viewswitch');
+  vizViewList(document.getElementById('viewlist'),
+              views.map(v => ({label: v.label,
+                               value: `${v.data.metrics.gain.toFixed(2)} dBi`})),
+              VIEW, i => { VIEW = i; vizReportPage(); });
+
+  show('arraysec');
+  const sel = views[Math.min(VIEW, views.length - 1)];
+  // The beam drawn: what each driven port sees with all of them on.
+  if (sel.beam) {
+    const b = sel.beam;
+    show('beamsec');
+    let html = vizKv('Ports', b.entries.join(', ')) +
+               vizKv('TARC', `${(20 * Math.log10(Math.max(b.tarc, 1e-12))).toFixed(1)} dB`);
+    if (b.steer)
+      html += vizKv('Steered to', `&theta;=${b.steer[0]}&deg;, &phi;=${b.steer[1]}&deg;`);
+    for (const a of b.active)
+      html += vizKv(`Port ${a.port} active`, `${db(a.db)}, VSWR ` +
+                    `${a.vswr == null ? '—' : a.vswr.toFixed(2)}`);
+    document.getElementById('beamrows').innerHTML = html;
+    vizBeamMatch(b.sweep);
+  }
+  // The scan the steered beams make together.
+  const steered = ((R.beams && R.beams.list) || []).filter(b => b.steer);
+  if (steered.length > 1) {
+    show('scansec');
+    document.getElementById('scantable').innerHTML = vizTable(
+        ['target θ', 'peak θ, φ', 'gain', 'SLL', 'worst |Γ|'],
+        steered.map(b => {
+          const lobe = (b.data.metrics.cuts || []).find(c => 'hpbw' in c);
+          const worst = Math.max(...b.active.map(a => a.db));
+          return [`${b.steer[0]}°`,
+                  `${b.peak[0].toFixed(1)}°, ${b.peak[1].toFixed(1)}°`,
+                  `${b.data.metrics.gain.toFixed(2)} dBi`,
+                  lobe && lobe.sll != null ? lobe.sll.toFixed(1) + ' dB' : '—',
+                  `${worst.toFixed(1)} dB`];
+        }));
+  }
+  // The S matrix between the ports (js/sparams.js, as the scattering page).
+  if (R.sparams) {
+    const n = (R.mimo && R.mimo.ecc) ? R.mimo.ecc.length
+                                    : Math.max(...(R.ports || []).map(p => p.port));
+    vizSParams(R.sparams, {nPorts: n, drive: R.sparams.drive || [1],
+                           magId: 'asmag', phId: 'asph', phSecId: 'asphsec',
+                           legId: 'asleg'});
+  }
+  // Port correlation: the ECC of every pair, and each port's total efficiency.
+  if (R.mimo && R.mimo.ecc) {
+    show('mimosec');
+    const M = R.mimo;
+    const ports = M.ecc.map((_, i) => i + 1);
+    const t = vizTable(['', ...ports, 'η<sub>total</sub>'], ports.map(p => {
+      const i = p - 1, eta = M.totalEff[i];
+      return [p, ...ports.map((_, j) => {
+        const v = M.ecc[i][j], w = M.eccS ? M.eccS[i][j] : null;
+        return i === j || v == null ? ''
+               : `${v.toFixed(3)}${w == null ? '' : ` (${w.toFixed(3)})`}`;
+      }), eta == null || !isFinite(eta) ? '—' : (100 * eta).toFixed(1) + '%'];
+    }), {rowHeads: true});
+    document.getElementById('mimotable').innerHTML =
+        t + `<div>at ${M.fGHz.toFixed(3)} GHz</div>`;
+  }
 }
 
 FDTDViewer.boot({

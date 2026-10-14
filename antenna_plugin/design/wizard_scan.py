@@ -77,12 +77,12 @@ The scan ``spec`` dict:
                                                     are judged against
 """
 
-import os
 from pathlib import Path
 from typing import NamedTuple
 
 from .. import config
-from ..emkit.sim import simulate
+from ..emkit.kicad import gerber
+from ..emkit.sim import launch, passfolder, simulate
 from . import geometry, measure, registry, scan_store, scan_views, sizing
 
 # A refined length this close to an already-scanned candidate is a re-run,
@@ -91,7 +91,16 @@ _REFINE_SKIP_MM = 0.15
 
 
 class ScanCancelled(RuntimeError):
-    """Raised between candidates when the caller's should_stop fires."""
+    """Raised between candidates when the caller's should_stop fires.
+
+    ``results`` holds the rows of the candidates that finished before the
+    stop, ranked and already saved beside them like a finished scan's
+    (decision D3: minutes of solve are not thrown away) -- the si sweep's
+    ``SweepCancelled`` has the same shape."""
+
+    def __init__(self, message="scan cancelled", results=()):
+        super().__init__(message)
+        self.results = list(results)
 
 
 # --------------------------------------------------------------------------- #
@@ -409,6 +418,28 @@ def ground_polys(design, spec):
     )
 
 
+def ground_rect(design, spec):
+    """The same plane in the frame the candidate was *solved* in, with the
+    layer it belongs on: ``(layer suffix, rect)``, or None for a design that
+    radiates against no plane.
+
+    ground_polys' rectangle rotated onto the board is what gets drawn and
+    spliced; the generated footprint wants it the other way round, since it is
+    written in the derotated frame and placed with the marker's rotation
+    (design/footprints.py). Same rectangle, same layer, one place that says
+    which -- and one place that refuses a plane-fed design with no layer
+    picked, whether the plane is about to be simulated or fabricated."""
+    if not design.needs_ground_plane:
+        return None
+    layer = spec.get("ground_layer") or ""
+    if not layer:
+        raise RuntimeError(
+            f"the {design.name} radiates against a ground plane, but no ground "
+            "layer was picked in the Antenna area box"
+        )
+    return layer, spec["area"]
+
+
 def _ground_gerbers(gerbers, spec, design):
     """``gerbers`` with the design's ground plane spliced into the copper layer
     it radiates against (``spec['ground_layer']``, the Area box's pick), or
@@ -422,36 +453,37 @@ def _ground_gerbers(gerbers, spec, design):
 
     Written once for the whole sweep, beside the plotted gerbers it is spliced
     from -- it is the same rectangle for every candidate (ground_polys), and a
-    per-candidate copy would be the same file n times."""
+    per-candidate copy would be the same file n times (``gerber.splice_layer``,
+    shared with the coupler designer's sweep, which splices its reference plane
+    the same way)."""
     polys = ground_polys(design, spec)
     if not polys:
         return gerbers
-    layer = spec.get("ground_layer") or ""
-    if not layer:
-        raise RuntimeError(
-            f"the {design.name} radiates against a ground plane, but no ground "
-            "layer was picked in the Antenna area box"
-        )
-    plotted = _layer_file(gerbers, layer, "ground")
-    patched = plotted.parent / "ground_plane.gbr"
-    patched.write_text(
-        geometry.splice_copper(
-            plotted.read_text(encoding="utf-8"), polys, f"{design.key} ground plane"
-        ),
-        encoding="utf-8",
-    )
-    return dict(
+    layer, _rect = ground_rect(design, spec)
+    return gerber.splice_layer(
         gerbers,
-        copper=[
-            (name, str(patched) if name == layer else path)
-            for name, path in gerbers["copper"]
-        ],
+        layer,
+        polys,
+        f"antenna_plugin: {design.key} ground plane",
+        "ground_plane",
+        what="ground",
     )
 
 
 # --------------------------------------------------------------------------- #
 # Results
 # --------------------------------------------------------------------------- #
+def _said_resonance(result):
+    """A candidate's resonance for the scan log: the dip's frequency, told
+    apart from a dip that never reached the match depth and from a sweep with
+    no dip in it at all. The log is the only place some of these candidates are
+    ever read, so a number that is not a resonance must not look like one."""
+    if not result["f_res_ghz"]:
+        return "none in the sweep"
+    said = f"{result['f_res_ghz']:g} GHz"
+    return said if result["f_res_matched"] else f"{said} (unmatched)"
+
+
 def _new_result(design, kind, values, outdir):
     """A blank result row. Every consumer (the GUI table, the footprint
     placer, the combined views) reads candidates through this shape:
@@ -461,8 +493,11 @@ def _new_result(design, kind, values, outdir):
         values    the geometry parameters it was solved for, by param key
         geom      the design's derived metrics (Geometry.metrics), empty on a
                   candidate that failed to solve
-        f_res_ghz resonance (None when it fell outside the sweep), s11_db at
-                  f0, bw_mhz (-10 dB, None when unmatched), r_ohm / x_ohm
+        f_res_ghz resonance (None when the sweep held no dip, or it fell
+                  outside the sweep), f_res_matched (whether that dip reaches
+                  the match depth -- False means it is the nearest feature,
+                  not a resonance), s11_db at f0, bw_mhz (-10 dB, None when
+                  unmatched), r_ohm / x_ohm
         outdir    where the run's files are (None for a planned candidate)
         error     None, or why this candidate has no numbers
     """
@@ -472,6 +507,7 @@ def _new_result(design, kind, values, outdir):
         "values": _rounded(values),
         "geom": {},
         "f_res_ghz": None,
+        "f_res_matched": False,
         "s11_db": None,
         "bw_mhz": None,
         "r_ohm": None,
@@ -534,7 +570,7 @@ def run_scan(
     one step a grid pass skips -- and only the combined grid view is written.
     """
     workdir = Path(workdir)
-    copper_text = _layer_file(gerbers, spec["feed_layer"], "feed").read_text(
+    copper_text = gerber.copper_file(gerbers, spec["feed_layer"], "feed").read_text(
         encoding="utf-8"
     )
     # The antenna is spliced per candidate; the plane it radiates against is
@@ -552,51 +588,66 @@ def run_scan(
         scan_views.remove_manifest(workdir, scan_views.REPORT)
 
     results = []
-    for i, v in enumerate(values, start=1):
-        _check_stop(should_stop)
-        _status(
-            on_status, f"{what} {i}/{len(values)}: {_label(design, param)} {v:g} mm…"
-        )
-        results.append(
-            _run_candidate(
+    try:
+        for i, v in enumerate(values, start=1):
+            _check_stop(should_stop)
+            _status(
+                on_status,
+                f"{what} {i}/{len(values)}: {_label(design, param)} {v:g} mm…",
+            )
+            results.append(
+                _run_candidate(
+                    launcher,
+                    gerbers,
+                    stack,
+                    base_params,
+                    spec,
+                    copper_text,
+                    passfolder.candidate_dir(workdir, i),
+                    "scan",
+                    dict(base, **{param: v}),
+                    on_line,
+                    should_stop,
+                    on_proc,
+                    grid_only,
+                )
+            )
+            if on_result:
+                on_result(results[-1])
+
+        if p.auto_length and not grid_only:
+            _refine_length(
                 launcher,
                 gerbers,
                 stack,
                 base_params,
                 spec,
                 copper_text,
-                workdir / f"cand-{i:02d}",
-                "scan",
-                dict(base, **{param: v}),
+                base,
+                results,
+                workdir,
                 on_line,
+                on_status,
                 should_stop,
                 on_proc,
-                grid_only,
+                on_result,
             )
-        )
-        if on_result:
-            on_result(results[-1])
-
-    if p.auto_length and not grid_only:
-        _refine_length(
-            launcher,
-            gerbers,
-            stack,
-            base_params,
-            spec,
-            copper_text,
-            base,
-            results,
-            workdir,
-            on_line,
-            on_status,
-            should_stop,
-            on_proc,
-            on_result,
-        )
-
+    except ScanCancelled:
+        # What finished is kept, and kept as a record, as a finished scan's is
+        # (decision D3): minutes of solve are not thrown away by a cancel.
+        finished = [r for r in results if r["error"] is None]
+        if finished and not grid_only:
+            _keep(on_line, workdir, results, spec, grid_only)
+        raise ScanCancelled(results=results if finished else ()) from None
     if all(r["error"] is not None for r in results):
         raise RuntimeError("every candidate failed: " + results[0]["error"])
+    return _keep(on_line, workdir, results, spec, grid_only)
+
+
+def _keep(on_line, workdir, results, spec, grid_only):
+    """Rank ``results`` in place and write the scan's record and its views
+    beside the runs -- for a finished scan, and for what a cancelled one
+    finished."""
     # Best-first by match at f0. A grid pass measured nothing, so every key is
     # equal there and the sort only moves the failed candidates last, keeping
     # the plan's order.
@@ -686,7 +737,7 @@ def _refine_length(
             base_params,
             spec,
             copper_text,
-            workdir / "cand-refine",
+            passfolder.candidate_dir(workdir, 0, "refine"),
             "refine",
             dict(base, **{length_key: refined}),
             on_line,
@@ -734,7 +785,9 @@ def _run_candidate(
             f"({design.describe(geo)}), width {trace_w:g} mm ---",
         )
 
-        os.makedirs(cand_dir, exist_ok=True)
+        # Made and emptied of whatever an earlier scan wrote here: this
+        # candidate's folder holds this candidate's run (passfolder).
+        passfolder.prepare_run_dir(cand_dir)
         # Geometry solved in the area marker's derotated frame; the spliced
         # copper polygons rotate back onto the board, and the runner gets the
         # rotation_deg that re-aligns the feed with a grid axis.
@@ -758,12 +811,18 @@ def _run_candidate(
             {
                 "outdir": str(cand_dir),
                 "fpattern_ghz": spec["f0_ghz"],
-                "feed": geo.feed_dict(rot, pivot),
+                # A candidate is one element with one feed, whatever port
+                # count the board's own form runs at.
+                "ports": [geo.feed_dict(rot, pivot)],
+                "port_count": 1,
                 "feed_layer": spec["feed_layer"],
                 # The marker's KiCad-frame (Y-down) residual is exactly the CCW
                 # gerber-frame rotation that re-aligns the feed: the Y flip
-                # negates angles, and undoing -rot is +rot.
-                "rotation_deg": rot,
+                # negates angles, and undoing -rot is +rot. Off (auto_rotate)
+                # the candidate still goes onto the board where the marker
+                # says -- the splice above is the drawing, not the simulation
+                # -- and is meshed on the board's own axes, staircased.
+                "rotation_deg": rot if base_params.get("auto_rotate", True) else 0.0,
                 # Both dumps come with every run, so a candidate needs no
                 # output keys to be readable: pcb_grid.js is the lattice the
                 # scan's grid view steps through, pcb_data.js the series its
@@ -771,18 +830,24 @@ def _run_candidate(
                 # The bare-JSON dump (pcb_data.json) feeds the resonance/S11
                 # scoring below (output_json adds it beside pcb_data.js).
                 "output_json": True,
+                # Scored across the band, which only the pulse measures; and a
+                # candidate's .s1p is not what a scan is for.
+                "excitation": "pulse",
+                "output_snp": False,
             }
         )
-        config.write_yaml(cand_gerbers, stack, params, str(cand_dir / "pcb.yaml"))
+        cand_yaml = str(simulate.config_path(cand_dir))
+        config.write_yaml(cand_gerbers, stack, params, cand_yaml)
         simulate.run_exe(
             launcher,
-            str(cand_dir / "pcb.yaml"),
-            grid_only=grid_only,
+            cand_yaml,
+            launch.GRID if grid_only else launch.FULL,
             on_line=on_line,
             on_proc=on_proc,
             # The scan folder, not the candidate's: this config names the
-            # gerbers plotted once above it (../gerbers, plane included),
-            # so that whole folder is what a containerised solve must be able
+            # gerbers plotted once into the pass folder above it (plane
+            # included), so that whole folder is what a containerised solve
+            # must be able
             # to read -- every candidate dir is a child of it.
             mount=cand_dir.parent,
         )
@@ -801,7 +866,7 @@ def _run_candidate(
         )
         _say(
             on_line,
-            f"    => f_res {result['f_res_ghz'] or '—'} GHz, "
+            f"    => f_res {_said_resonance(result)}, "
             f"S11({spec['f0_ghz']:g} GHz) = {result['s11_db']} dB, "
             f"BW {result['bw_mhz'] or '—'} MHz",
         )
@@ -811,15 +876,6 @@ def _run_candidate(
         result["error"] = str(exc)
         _say(on_line, f"    candidate failed: {exc}")
     return result
-
-
-def _layer_file(gerbers, layer, what):
-    for name, path in gerbers["copper"]:
-        if name == layer:
-            return Path(path)
-    raise RuntimeError(
-        f"{what} layer {layer} is not among the plotted copper layers"
-    )
 
 
 def _check_stop(should_stop):

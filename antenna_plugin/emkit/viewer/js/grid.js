@@ -40,14 +40,7 @@ vizClearGroup(CONTENT);
 vizRenderReset();
 document.getElementById('groups').innerHTML = '';
 
-// Both flows draw this page, and each ships from its own plugin: credit the
-// one whose dump was read (scattering_grid.js, or the monopole's pcb_grid.js).
-{
-  const p = /scattering/.test(window.FDTD.dump || '') ? 'si' : 'ems';
-  const a = document.querySelector('.credit a');
-  a.textContent = `kicad_${p}_plugin`;
-  a.href = `https://github.com/admin-2026/kicad_${p}_plugin_pub`;
-}
+vizCreditFlow();  // both flows draw this page (js/pagekit.js)
 
 const DATA = window.FDTD.s.grid;
 if (!DATA) {
@@ -173,61 +166,46 @@ for (const g of DATA.groups) {
                 objects: addCells(g.cells, color, g.sheet, opacity, g.zspan)});
 }
 
-// Feed: a solid red cube at the driven edge plus a red arrow along the feed
-// axis. The single feed cell is tiny at domain scale, so the arrow (sized to
-// the domain, centered on the edge) is what makes the location and direction
-// legible.
-if (DATA.feed) {
-  const f = DATA.feed;
+// Feed ports: per port, a solid cube at the driven edge plus an arrow
+// along its feed direction, toggled together as one "Feed port N" entry. The
+// cube is tiny at domain scale, so the arrow (sized to the domain, centered on
+// the edge) is what makes the location and direction legible. A receiving
+// port (`driven: false`) is grey, as on the scattering page.
+const FEED_COLOR = vizToken('--ax-x', '#e66767');
+const RECV_COLOR = vizToken('--ink-2', '#c3c2b7');
+// A dump written before `feeds` carries its one port as `feed`.
+(DATA.feeds || (DATA.feed ? [DATA.feed] : [])).forEach((f, p) => {
   // The feed indices are a cell along the feed axis (the gap cell the edge
   // bridges) but nodes on the other two axes (the edge's own lattice
   // lines): center those on the node coordinate -- treating them as cells
   // would shift the marker half a cell off the driven edge (see
   // docs/finding-feed-cube-viewer-offset.md).
-  const fi = [f.i, f.j, f.k];
   const node = (a, i) => N[a][i] * s - C[a];
   const nodeW = (a, i) =>
       Math.min(wid(a, Math.max(0, i - 1)), wid(a, Math.min(i, N[a].length - 2)));
-  const ctr = a => a === f.axis ? mid(a, fi[a]) : node(a, fi[a]);
-  const ext = a => a === f.axis ? wid(a, fi[a]) : nodeW(a, fi[a]);
-  const fp = new THREE.Vector3(ctr(0), ctr(1), ctr(2));
-  // Solid opaque cube straddling the driven edge.
-  const FEED_COLOR = vizToken('--ax-x', '#e66767');
-  const cube = new THREE.Mesh(
-      new THREE.BoxGeometry(ext(0), ext(1), ext(2)),
-      new THREE.MeshPhongMaterial({color: new THREE.Color(FEED_COLOR)}));
-  cube.position.copy(fp);
-  group.add(cube);
-  // Transparent red arrow: cylinder stem + cone head, centred on the edge,
-  // pointing along the feed axis.  Built from explicit meshes so stem
-  // thickness, head size, and opacity are all controllable.
+  const ctr = (fi, a) => a === f.axis ? mid(a, fi[a]) : node(a, fi[a]);
+  const ext = (fi, a) => a === f.axis ? wid(a, fi[a]) : nodeW(a, fi[a]);
+  const recv = f.driven === false;
+  const color = recv ? RECV_COLOR : FEED_COLOR;
+  const mat = new THREE.MeshPhongMaterial({color: new THREE.Color(color)});
+  // Solid opaque cube straddling each driven edge: the feed edge, then a
+  // spread port's others across its gap (`across`, LumpedPort::across).
+  const cubes = [[f.i, f.j, f.k], ...(f.across || [])].map(fi => {
+    const cube = new THREE.Mesh(
+        new THREE.BoxGeometry(ext(fi, 0), ext(fi, 1), ext(fi, 2)), mat);
+    cube.position.set(ctr(fi, 0), ctr(fi, 1), ctr(fi, 2));
+    group.add(cube);
+    return cube;
+  });
+  // Transparent arrow centred on the feed edge, pointing along the feed axis.
   const sgn = f.sign < 0 ? -1 : 1;  // feed direction's sign along the axis
-  const dir = new THREE.Vector3(
-      f.axis === 0 ? sgn : 0, f.axis === 1 ? sgn : 0, f.axis === 2 ? sgn : 0);
-  const arrowMat = new THREE.MeshPhongMaterial({
-      color: new THREE.Color(FEED_COLOR), transparent: true, opacity: 0.65,
-      depthWrite: false, shininess: 40});
-  const q = new THREE.Quaternion().setFromUnitVectors(
-      new THREE.Vector3(0, 1, 0), dir);
-  const L = 0.25, hh = 0.09, hr = 0.038, sr = 0.015;
-  const stemLen = L - hh;
-  // Stem centre is offset back by hh/2 so the tip of the cone lands at L/2.
-  const stem = new THREE.Mesh(
-      new THREE.CylinderGeometry(sr, sr, stemLen, 12), arrowMat);
-  stem.position.copy(fp).addScaledVector(dir, -hh / 2);
-  stem.quaternion.copy(q);
-  group.add(stem);
-  const head = new THREE.Mesh(
-      new THREE.ConeGeometry(hr, hh, 12), arrowMat);
-  head.position.copy(fp).addScaledVector(dir, L / 2 - hh / 2);
-  head.quaternion.copy(q);
-  group.add(head);
-  entries.push({label: 'Feed cell', color: FEED_COLOR, section: 'sim',
-                count: '1', objects: [cube]});
-  entries.push({label: 'Feed direction', color: FEED_COLOR, section: 'sim',
-                count: ['x', 'y', 'z'][f.axis] + ' axis',
-                objects: [stem, head]});
-}
+  const arrow = vizPortArrow(THREE, group, cubes[0].position.clone(), f.axis, sgn, color);
+  const edges = cubes.length > 1 ? `, ${cubes.length} edges` : '';
+  entries.push({label: `${recv ? 'Receiving' : 'Feed'} port ${p + 1}`,
+                color, section: 'sim',
+                count: (sgn < 0 ? '\u2212' : '+') + ['x', 'y', 'z'][f.axis] + edges,
+                objects: [...cubes, ...arrow]});
+});
 
 // CPML region as six non-overlapping translucent slabs.
 if (DATA.pml > 0) {

@@ -24,7 +24,19 @@ below carries a build of the simulator for each, and the plugin runs whichever
 belongs to the machine it starts on. In full: Linux x86-64, Linux AArch64,
 macOS and Windows.
 
-Download `AntennaDesigner-<ver>-pcm.zip` from the [releases
+**From a URL** (recommended — KiCad then offers every later version too):
+
+**Plugin and Content Manager > Manage repositories…** → **+** → paste
+
+```
+https://raw.githubusercontent.com/admin-2026/kicad_ems_plugin_pub/main/dist/repository.json
+```
+
+→ **OK**, pick that repository in the manager's dropdown, select *Antenna
+Designer* and press **Install**.
+
+**From a file**, if the machine cannot reach GitHub from inside KiCad:
+download `AntennaDesigner-<ver>-pcm.zip` from the [releases
 page](https://github.com/admin-2026/kicad_ems_plugin_pub/releases) — the
 [latest
 release](https://github.com/admin-2026/kicad_ems_plugin_pub/releases/latest)
@@ -69,8 +81,18 @@ Open a board and press the antenna button. The window has a sidebar; each entry 
 A full solve can take anywhere from minutes to several hours. The log shows
 progress as it goes, and you can **Stop** it early — you still get a report
 from what was simulated so far — or take a **Snapshot report** without
-stopping. **Show grid** and **Show report** reopen the newest of each without
-re-running.
+stopping. The **Results** box reopens what this board already has without
+re-running: **Show report** and **Show grid** open it, and where there is more
+than one they ask which — every run the board kept is offered, newest first.
+Tick **Record wave animation** (the **Animation** box) before a run and
+the animation opens beside the report: the radiation leaving the antenna in
+every direction, as a 3D cloud you can turn around (**Show animation** plays
+it again). **Advanced > Animation** picks the field and where it is recorded
+— the whole space, or a vertical cut through the feed — and its memory.
+**Advanced > Excitation** drives the feed with the broadband pulse (the whole
+band; the run ends at ring-down) or a continuous wave at the pattern frequency
+alone (the run ends once it is steady), and **Advanced > Frequencies and run**
+can also write the S11 as a Touchstone file, `pcb.s1p`.
 
 ### Design an antenna from scratch
 
@@ -94,8 +116,10 @@ Pick a designer in the sidebar (**L-monopole**, **Inverted-F**, **Meander** or
 4. Press **Generate + place footprint** to put the winner on the board as a
    footprint, saved for reuse.
 
-Scans are saved next to their results, so reopening the plugin days later
-brings the table back without re-running the sweep.
+Every scan is kept in a folder of its own, so reopening the plugin days later
+brings the last one's table back without re-running the sweep — and the
+**Results** box still offers the scans before it, each opening as one page you
+step through candidate by candidate.
 
 ### Where things are written
 
@@ -108,8 +132,7 @@ beside your board file, inside the KiCad project directory.
   a banner at the top of the window, each problem with its own help page.
 - The **About** tab in the sidebar lists the versions of the plugin, the
   simulator, KiCad and Python. That is the list worth quoting in a bug report.
-  It also links to the project's source repository and community chat, both
-  below.
+  It also links to the project's website and source repository.
 
 ## Licence
 
@@ -125,8 +148,7 @@ carries both files:
   long as you pass them on unchanged and don't charge for them.
 
 Using it to design something you sell — a product, a client's board, paid
-consulting — needs a commercial licence. Ask on
-[Discord](https://discord.gg/XDY6EE5WA) or open an issue on
+consulting — needs a commercial licence. Open an issue on
 [GitHub](https://github.com/admin-2026/kicad_ems_plugin_pub); it's a short
 conversation, not a sales funnel.
 
@@ -135,7 +157,6 @@ conversation, not a sales funnel.
 - **Source code:** <https://github.com/admin-2026/kicad_ems_plugin_pub>
 - **Examples:** <https://github.com/admin-2026/kicad_ems_plugin_examples> —
   boards to open and simulate.
-- **Community chat (Discord):** <https://discord.gg/XDY6EE5WA>
 
 ## Running the solver in a container
 

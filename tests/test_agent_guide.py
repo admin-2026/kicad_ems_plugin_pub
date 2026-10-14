@@ -42,6 +42,7 @@ runlock = load("emkit.sim.runlock")
 shim = load("emkit.agent.shim")
 simulate = load("emkit.sim.simulate")
 verbs = load("emkit.agent.verbs")
+workfiles = load("emkit.workfiles")
 
 
 def _kinds():
@@ -142,8 +143,6 @@ def test_every_file_the_page_names_is_still_called_that():
     anti-drift is here: each name, and the module that owns it."""
     text = guide.page()
     owners = {
-        "settings.yaml": CORE / "settings.py",
-        "pcb.yaml": CORE / "sim" / "runner.py",
         runlock.DIRNAME: CORE / "sim" / "runlock.py",
         # The two files a run keeps beside its dumps, now that one folder is
         # the whole of a run and the id names it.
@@ -156,9 +155,13 @@ def test_every_file_the_page_names_is_still_called_that():
             f"{name} is not spelled in {owner.name} any more -- the guide is "
             "now wrong rather than merely thin"
         )
-    # The one name in that table that is *not* prose: it is the product's own
-    # (pcb_data / scattering_data), so the page reads it rather than saying it.
+    # The names in that table that are *not* prose: they are this flow's own --
+    # the dump, and the two files a run is made of, each wearing the product's
+    # prefix so that two flows on one board cannot overwrite each other's. So
+    # the page reads them off the modules that name them, as a reader would.
     assert simulate.DUMPS[simulate.REPORT] in text
+    assert workfiles.SETTINGS in text
+    assert workfiles.CONFIG in text
 
 
 def test_every_key_that_holds_a_number_says_what_it_is_in():
@@ -257,7 +260,7 @@ def test_a_saved_entry_is_listed_beside_the_built_ins_and_marked_as_theirs():
 def test_the_page_names_no_kind_this_product_has_not_got():
     """A kind is on the page because the *product* offers it, never because the
     core could import it. That was the bug: one page listed the catalogs it
-    could reach, so a signal-integrity user was told where their design targets
+    could reach, so a signal-scattering user was told where their design targets
     were kept, of which there are none.
 
     Asked by taking the product's kinds away and re-rendering, which is a
